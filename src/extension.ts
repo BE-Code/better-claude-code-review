@@ -53,7 +53,7 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
     deleted = new StableDeletedLinesRenderer();
   }
   context.subscriptions.push(deleted);
-  const decorations = new ReviewDecorations(controller, deleted, context.extensionPath);
+  const decorations = new ReviewDecorations(controller, deleted);
   context.subscriptions.push(decorations);
 
   const codeLens = new ReviewCodeLensProvider(controller);

@@ -177,8 +177,7 @@ html, body { margin: 0; padding: 0; overflow: hidden; background: var(--vscode-e
   font-weight: var(--vscode-editor-font-weight);
   height: ${lineHeight}px; line-height: ${lineHeight}px;
   color: var(--vscode-editor-foreground);
-  background: var(--vscode-diffEditor-removedLineBackground);
-  text-decoration: line-through; text-decoration-color: var(--vscode-editorGutter-deletedBackground);
+  background: var(--vscode-claudeReview-removedLineBackground, var(--vscode-diffEditor-removedLineBackground));
 }
 .bar { position: fixed; top: 0; right: 12px; display: flex; gap: 4px; height: ${lineHeight}px; align-items: center; opacity: 0.85; }
 .bar button {

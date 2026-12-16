@@ -383,6 +383,28 @@
           "description": "Show removed lines inline in the editor when proposed APIs are available. When off, removed lines appear as a marker with a hover. Needs a window reload."
         }
       }
-    }
+    },
+    "colors": [
+      {
+        "id": "claudeReview.addedLineBackground",
+        "description": "Background of lines Claude added or changed, while they are under review.",
+        "defaults": {
+          "dark": "#2ea04359",
+          "light": "#2ea04340",
+          "highContrast": "diffEditor.insertedLineBackground",
+          "highContrastLight": "diffEditor.insertedLineBackground"
+        }
+      },
+      {
+        "id": "claudeReview.removedLineBackground",
+        "description": "Background of lines Claude removed, shown above the change while it is under review.",
+        "defaults": {
+          "dark": "#f8514959",
+          "light": "#f8514940",
+          "highContrast": "diffEditor.removedLineBackground",
+          "highContrastLight": "diffEditor.removedLineBackground"
+        }
+      }
+    ]
   }
 }

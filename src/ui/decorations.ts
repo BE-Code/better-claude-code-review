@@ -1,12 +1,12 @@
-import * as path from 'path';
 import * as vscode from 'vscode';
 import { ReviewController } from '../controller/reviewController';
 import { DeletedLinesRenderer } from './deletedLines';
 
 /**
  * Draws review state into every visible editor of a tracked file: a green
- * background, gutter bar and overview ruler mark on added and changed lines,
- * plus the removed lines through the chosen DeletedLinesRenderer.
+ * background and an overview ruler mark on added and changed lines, plus the
+ * removed lines through the chosen DeletedLinesRenderer. No gutter bar: an
+ * inset cannot draw in the gutter, so removed lines could never match it.
  */
 export class ReviewDecorations implements vscode.Disposable {
   private readonly added: vscode.TextEditorDecorationType;
@@ -15,15 +15,12 @@ export class ReviewDecorations implements vscode.Disposable {
   constructor(
     private readonly controller: ReviewController,
     private readonly deleted: DeletedLinesRenderer,
-    extensionPath: string,
   ) {
     this.added = vscode.window.createTextEditorDecorationType({
       isWholeLine: true,
-      backgroundColor: new vscode.ThemeColor('diffEditor.insertedLineBackground'),
+      backgroundColor: new vscode.ThemeColor('claudeReview.addedLineBackground'),
       overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.addedForeground'),
       overviewRulerLane: vscode.OverviewRulerLane.Left,
-      light: { gutterIconPath: path.join(extensionPath, 'media', 'added-light.svg'), gutterIconSize: 'contain' },
-      dark: { gutterIconPath: path.join(extensionPath, 'media', 'added-dark.svg'), gutterIconSize: 'contain' },
     });
     this.disposables.push(
       this.added,

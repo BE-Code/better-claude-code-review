@@ -64,6 +64,8 @@ In a file under review, Alt+F5 replaces VS Code's next/previous change for Git. 
 - `claudeReview.useQuickDiff` (off): also show the review in the gutter's quick diff.
 - `claudeReview.saveBeforeClaudeEdits` (off): save a file with unsaved changes when Claude is about to edit it.
 
+To change the highlight colours, set `claudeReview.addedLineBackground` and `claudeReview.removedLineBackground` under `workbench.colorCustomizations` in your settings. Use a colour with some transparency, such as `#2ea04359`, so the selection still shows through.
+
 ## Limits
 
 - Only Claude's Edit and Write tools are captured. Changes Claude makes through Bash (`sed`, `mv` and so on) are not.
