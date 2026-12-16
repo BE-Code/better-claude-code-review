@@ -1,0 +1,388 @@
+{
+  "name": "claude-edit-review",
+  "displayName": "Claude Edit Review",
+  "description": "Review every edit Claude Code makes as inline changes you can keep or undo, per change or per file, without Git.",
+  "version": "0.1.0",
+  "publisher": "be-code",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onFileSystem:claude-review-baseline"
+  ],
+  "enabledApiProposals": [
+    "editorInsets",
+    "contribEditorContentMenu",
+    "quickDiffProvider"
+  ],
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "vitest run",
+    "dts": "cd src/proposed/types && npx @vscode/dts dev",
+    "package": "npm run typecheck && npm test && node esbuild.mjs --production && node scripts/package.mjs"
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "^1.150.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "jsonc-parser": "^3.3.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeReview.acceptChange",
+        "title": "Keep Change at Cursor",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.rejectChange",
+        "title": "Undo Change at Cursor",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.prevChange",
+        "title": "Previous Change",
+        "category": "Claude Review",
+        "icon": "$(chevron-up)"
+      },
+      {
+        "command": "claudeReview.nextChange",
+        "title": "Next Change",
+        "category": "Claude Review",
+        "icon": "$(chevron-down)"
+      },
+      {
+        "command": "claudeReview.undoFile",
+        "title": "Undo All",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.keepFile",
+        "title": "Keep All",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.prevFile",
+        "title": "Previous File",
+        "category": "Claude Review",
+        "icon": "$(chevron-left)"
+      },
+      {
+        "command": "claudeReview.nextFile",
+        "title": "Next File",
+        "category": "Claude Review",
+        "icon": "$(chevron-right)"
+      },
+      {
+        "command": "claudeReview.keepAllFiles",
+        "title": "Keep All Changes in All Files",
+        "category": "Claude Review",
+        "icon": "$(check-all)"
+      },
+      {
+        "command": "claudeReview.undoAllFiles",
+        "title": "Undo All Changes in All Files",
+        "category": "Claude Review",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "claudeReview.tree.keepFile",
+        "title": "Keep All Changes in File",
+        "category": "Claude Review",
+        "icon": "$(check)"
+      },
+      {
+        "command": "claudeReview.tree.undoFile",
+        "title": "Undo All Changes in File",
+        "category": "Claude Review",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "claudeReview.openDiff",
+        "title": "Open Diff",
+        "category": "Claude Review",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "claudeReview.showFileList",
+        "title": "Show Review List",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.showDiagnostics",
+        "title": "Show Diagnostics",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.openFile",
+        "title": "Open File for Review",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.goToChange",
+        "title": "Go to Change",
+        "category": "Claude Review"
+      }
+    ],
+    "menus": {
+      "editor/content": [
+        {
+          "command": "claudeReview.prevChange",
+          "group": "1_hunks@1",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.nextChange",
+          "group": "1_hunks@2",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.undoFile",
+          "group": "1_hunks@3",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.keepFile",
+          "group": "1_hunks@4",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.prevFile",
+          "group": "2_files@1",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths && claudeReview.multipleFiles"
+        },
+        {
+          "command": "claudeReview.nextFile",
+          "group": "2_files@2",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths && claudeReview.multipleFiles"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "claudeReview.prevChange",
+          "group": "navigation@-106",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.nextChange",
+          "group": "navigation@-105",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.undoFile",
+          "group": "navigation@-104",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.keepFile",
+          "group": "navigation@-103",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.prevFile",
+          "group": "navigation@-102",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths && claudeReview.multipleFiles"
+        },
+        {
+          "command": "claudeReview.nextFile",
+          "group": "navigation@-101",
+          "when": "!claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths && claudeReview.multipleFiles"
+        },
+        {
+          "command": "claudeReview.openDiff",
+          "group": "1_claudeReview",
+          "when": "resourcePath in claudeReview.pendingPaths"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "claudeReview.undoAllFiles",
+          "group": "navigation@1",
+          "when": "view == claudeReview.files"
+        },
+        {
+          "command": "claudeReview.keepAllFiles",
+          "group": "navigation@2",
+          "when": "view == claudeReview.files"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "claudeReview.tree.undoFile",
+          "group": "inline@1",
+          "when": "view == claudeReview.files && viewItem == claudeReview.file"
+        },
+        {
+          "command": "claudeReview.tree.keepFile",
+          "group": "inline@2",
+          "when": "view == claudeReview.files && viewItem == claudeReview.file"
+        },
+        {
+          "command": "claudeReview.openDiff",
+          "group": "1_review@1",
+          "when": "view == claudeReview.files && viewItem == claudeReview.file"
+        },
+        {
+          "command": "claudeReview.tree.undoFile",
+          "group": "1_review@2",
+          "when": "view == claudeReview.files && viewItem == claudeReview.file"
+        },
+        {
+          "command": "claudeReview.tree.keepFile",
+          "group": "1_review@3",
+          "when": "view == claudeReview.files && viewItem == claudeReview.file"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "claudeReview.acceptChange",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.rejectChange",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.prevChange",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.nextChange",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.undoFile",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.keepFile",
+          "when": "claudeReview.fileHasHunks"
+        },
+        {
+          "command": "claudeReview.prevFile",
+          "when": "claudeReview.anyPending"
+        },
+        {
+          "command": "claudeReview.nextFile",
+          "when": "claudeReview.anyPending"
+        },
+        {
+          "command": "claudeReview.keepAllFiles",
+          "when": "claudeReview.anyPending"
+        },
+        {
+          "command": "claudeReview.undoAllFiles",
+          "when": "claudeReview.anyPending"
+        },
+        {
+          "command": "claudeReview.tree.keepFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.tree.undoFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.openFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.goToChange",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "claudeReview.acceptChange",
+        "key": "alt+y",
+        "mac": "alt+cmd+y",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.rejectChange",
+        "key": "alt+n",
+        "mac": "alt+cmd+n",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.nextChange",
+        "key": "alt+f5",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.prevChange",
+        "key": "shift+alt+f5",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.nextFile",
+        "key": "alt+f6",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.prevFile",
+        "key": "shift+alt+f6",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.keepFile",
+        "key": "shift+alt+y",
+        "mac": "shift+alt+cmd+y",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      },
+      {
+        "command": "claudeReview.undoFile",
+        "key": "shift+alt+n",
+        "mac": "shift+alt+cmd+n",
+        "when": "editorTextFocus && claudeReview.fileHasHunks"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "claudeReview.files",
+          "name": "Claude Review",
+          "icon": "$(diff)",
+          "when": "claudeReview.anyPending"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Claude Review",
+      "properties": {
+        "claudeReview.saveBeforeClaudeEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Save a file with unsaved changes when Claude is about to edit it. This races with Claude: the hook does not wait for VS Code."
+        },
+        "claudeReview.useQuickDiff": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show the review baseline as a quick diff in the gutter (proposed API). Interacts with Git's own gutter markers."
+        },
+        "claudeReview.useInsets": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show removed lines inline in the editor when proposed APIs are available. When off, removed lines appear as a marker with a hover. Needs a window reload."
+        }
+      }
+    }
+  }
+}
