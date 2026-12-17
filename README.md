@@ -85,6 +85,7 @@ Still to check by eye:
 
 - Inset position and height, while scrolling, with word wrap on, and at different zoom levels.
 - Where the `editor/content` buttons appear, whether icon items show only the icon and text items show their title, and whether the two groups make one bar with a separator or two bars.
+- On a file with nothing to review, while another file has changes: the bar shows only **Review Next File** (primary) and **Keep All Changes**, and it switches to the full bar as soon as the file gets changes (and back once they are all kept or undone).
 - The inset toolbar: button sizes against the line height at different font sizes, and the colours in light, dark and high contrast themes. Its buttons sit at the right edge of the visible area, measured inside the webview with an `IntersectionObserver` because an inset is as wide as the editor's scroll width. The integration tests check the measured edge, including with a long line and after scrolling sideways; check by eye that the buttons do not lag or jump while scrolling.
 - That a click on a toolbar button hands keyboard focus back to the editor without a flicker.
 - How the stable CodeLens line looks with VS Code's `|` separators. Are the chevrons easy to click, and does `3 of 21` read as plain text?

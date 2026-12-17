@@ -449,6 +449,26 @@ test('floating bar: Keep All and Undo All copies act on the editor they are in',
   assert.strictEqual(fs.readFileSync(file('bar2.txt'), 'utf8'), lines('r', 's'));
 });
 
+// Keeps every pending change, so it stays last.
+test('floating bar on a file without changes: Review Next File and Keep All Changes', async () => {
+  fs.writeFileSync(file('plain.txt'), lines('nothing', 'here'));
+  fs.writeFileSync(file('nb.txt'), lines('t', 'u'));
+  fs.writeFileSync(file('nb2.txt'), lines('v', 'w'));
+  claudeEdit('nb.txt', lines('T', 'u'));
+  claudeEdit('nb2.txt', lines('V', 'w'));
+  await waitFor('both listed', () => inList('nb.txt') && inList('nb2.txt'), 8000, 'nb.txt');
+  await open('plain.txt');
+  // The bar passes the URI of the editor it is in, here a file with no review.
+  const first = path.basename(api.controller.reviewList()[0].path);
+  await vscode.commands.executeCommand('claudeReview.toolbar.nextFile', vscode.Uri.file(file('plain.txt')));
+  await waitFor('first review file opened', () => path.basename(vscode.window.activeTextEditor.document.uri.fsPath) === first);
+  await open('plain.txt');
+  await vscode.commands.executeCommand('claudeReview.toolbar.keepAllFiles', vscode.Uri.file(file('plain.txt')));
+  await waitFor('everything kept', () => api.controller.reviewList().length === 0, 8000, 'nb.txt');
+  assert.strictEqual(fs.readFileSync(file('nb.txt'), 'utf8'), lines('T', 'u'));
+  assert.strictEqual(fs.readFileSync(file('nb2.txt'), 'utf8'), lines('V', 'w'));
+});
+
 module.exports.run = async function run() {
   let failures = 0;
   for (const { name, fn } of tests) {

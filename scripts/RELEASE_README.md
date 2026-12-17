@@ -37,6 +37,7 @@ When Claude edits a file in your open workspace:
 - Removed lines appear in red above the change, or as a marker with a hover if proposed APIs are off.
 - A toolbar at the right above each change has previous and next change, a count such as `3 of 21`, **Undo** and **Keep**. If proposed APIs are off, a CodeLens line takes its place: `^ 3 of 21 v  Undo  Keep`. VS Code hides CodeLens when `editor.codeLens` is off.
 - A bar in the bottom right of the editor has **Keep** and **Undo** for every change in the file, previous and next change, and previous and next file.
+- While any file has changes to review, the bar also shows on every other file, with **Review Next File** and **Keep All Changes** (in all files).
 - The status bar shows `Claude review: change 3 of 21 · file 1 of 2`. Click it to open the review list in the Explorer.
 
 A file leaves the review list when nothing is left to review. Pending reviews survive a VS Code restart.

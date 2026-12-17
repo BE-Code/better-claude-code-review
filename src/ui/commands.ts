@@ -156,12 +156,17 @@ export function registerCommands(
   reg('claudeReview.toolbar.keepFile', keepFile);
   reg('claudeReview.toolbar.undoFile', undoFile);
 
-  reg('claudeReview.keepAllFiles', async () => {
+  const keepAllFiles = async () => {
     const n = controller.reviewList().length;
     if (n === 0) return;
     await controller.acceptEverything();
     vscode.window.setStatusBarMessage(`Claude Review: kept changes in ${n} file${n === 1 ? '' : 's'}`, 4000);
-  });
+  };
+  reg('claudeReview.keepAllFiles', keepAllFiles);
+  // The floating bar on a file with nothing to review. Copies again, as text
+  // buttons: the originals have icons, and Next File has a keybinding.
+  reg('claudeReview.toolbar.nextFile', stepFile(1));
+  reg('claudeReview.toolbar.keepAllFiles', keepAllFiles);
 
   reg('claudeReview.undoAllFiles', async () => {
     const n = controller.reviewList().length;

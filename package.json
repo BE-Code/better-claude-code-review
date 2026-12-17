@@ -88,6 +88,16 @@
         "category": "Claude Review"
       },
       {
+        "command": "claudeReview.toolbar.nextFile",
+        "title": "Review Next File",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.toolbar.keepAllFiles",
+        "title": "Keep All Changes",
+        "category": "Claude Review"
+      },
+      {
         "command": "claudeReview.prevFile",
         "title": "Previous File",
         "category": "Claude Review",
@@ -181,6 +191,16 @@
           "command": "claudeReview.nextFile",
           "group": "2_files@2",
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths && claudeReview.multipleFiles"
+        },
+        {
+          "command": "claudeReview.toolbar.nextFile",
+          "group": "3_noChanges@1",
+          "when": "claudeReview.proposedEnabled && claudeReview.anyPending && resourcePath not in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.toolbar.keepAllFiles",
+          "group": "3_noChanges@2",
+          "when": "claudeReview.proposedEnabled && claudeReview.anyPending && resourcePath not in claudeReview.pendingPaths"
         }
       ],
       "editor/title": [
@@ -322,6 +342,14 @@
         },
         {
           "command": "claudeReview.toolbar.keepFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.toolbar.nextFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.toolbar.keepAllFiles",
           "when": "false"
         }
       ]
