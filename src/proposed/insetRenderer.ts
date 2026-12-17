@@ -1,46 +1,74 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { Hunk } from '../model/hunks';
-import { lineContent } from '../model/lines';
 import { DeletedLinesRenderer } from '../ui/deletedLines';
+import { InsetPosition, indentColumns, insetHtml } from './insetHtml';
 
 /**
  * Added to a hunk's first current line to get the `line` passed to
  * createWebviewTextEditorInset.
  *
  * VS Code 1.151 turns `line` into a view zone with afterLineNumber = line + 1
- * (1-based), so the inset sits *below* zero-based line `line`. The removed
- * lines belong *above* the hunk's first current line, hence -1. For a hunk at
- * the top of the file that gives -1, which becomes afterLineNumber 0: above
- * the first line. Read from the extension host and workbench sources; still
- * listed under "things to verify by eye".
+ * (1-based), so the inset sits *below* zero-based line `line`. The toolbar and
+ * removed lines belong *above* the hunk's first current line, hence -1. For a
+ * hunk at the top of the file that gives -1, which becomes afterLineNumber 0:
+ * above the first line. Read from the extension host and workbench sources.
  */
 export const INSET_LINE_OFFSET = -1;
 
 /** Wait this long after the last change before moving insets. */
 const RECREATE_DEBOUNCE_MS = 150;
 
-export type InsetAction = 'keep' | 'undo';
+export type InsetAction = 'keep' | 'undo' | 'prev' | 'next';
+const ACTIONS: readonly string[] = ['keep', 'undo', 'prev', 'next'] satisfies InsetAction[];
+
+/**
+ * What a toolbar button asks for. `hunk`, `index` and `total` are as of the
+ * last render, which is what the user saw when they clicked.
+ */
+export type InsetActionHandler = (
+  editor: vscode.TextEditor,
+  action: InsetAction,
+  hunk: Hunk,
+  pos: InsetPosition,
+) => void | Promise<void>;
 
 interface Entry {
   inset: vscode.WebviewEditorInset;
   line: number;
+  height: number;
+  /** Updated on every render: a Keep above this change moves its baseStart without moving the inset. */
+  hunk: Hunk;
+  pos: InsetPosition;
+}
+
+/** One inset, as integration tests see it. */
+export interface InsetInfo {
+  line: number;
+  height: number;
+  removed: number;
+  pos: InsetPosition;
 }
 
 /**
- * Renders removed lines as editor insets (proposed API `editorInsets`).
+ * Draws one editor inset (proposed API `editorInsets`) above every change: a
+ * toolbar with Keep, Undo, previous and next change and "2 of 5", and below
+ * it the lines the change removed, if any. When this renderer is in use it
+ * replaces the CodeLens.
  *
- * VS Code disposes an inset when its editor is hidden, and an inset's line is
- * fixed when it is created. So insets are keyed by line and content: after a
- * change, insets whose line moved are disposed and created again, and every
- * render rebuilds what is missing (including insets VS Code disposed).
+ * VS Code disposes an inset when its editor is hidden, and an inset's line and
+ * height are fixed when it is created. So insets are keyed by line and
+ * content: after a change, insets whose line or content changed are disposed
+ * and created again, and every render rebuilds what is missing (including
+ * insets VS Code disposed). The "2 of 5" count changes often (every Keep or
+ * Undo), so it is sent to the existing webview as a message instead.
  */
-export class InsetDeletedLinesRenderer implements DeletedLinesRenderer {
+export class InsetReviewRenderer implements DeletedLinesRenderer {
   private readonly editors = new Map<vscode.TextEditor, Map<string, Entry>>();
   private readonly timers = new Map<vscode.TextEditor, NodeJS.Timeout>();
   private readonly pending = new Map<vscode.TextEditor, readonly Hunk[]>();
 
-  constructor(private readonly onAction: (editor: vscode.TextEditor, hunk: Hunk, action: InsetAction) => void) {}
+  constructor(private readonly onAction: InsetActionHandler) {}
 
   render(editor: vscode.TextEditor, hunks: readonly Hunk[]): void {
     this.pending.set(editor, hunks);
@@ -73,24 +101,34 @@ export class InsetDeletedLinesRenderer implements DeletedLinesRenderer {
     const lineHeight = editorLineHeight(config);
     const tabSize = typeof editor.options.tabSize === 'number' ? editor.options.tabSize : 4;
 
-    const wanted = new Map<string, Hunk>();
-    for (const h of hunks) {
-      if (h.removed.length === 0) continue;
-      const key = `${h.curStart}:${lineHeight}:${tabSize}:${digest(h.removed)}`;
-      wanted.set(key, h);
-    }
+    const wanted = new Map<string, { h: Hunk; pos: InsetPosition; indent: number }>();
+    hunks.forEach((h, index) => {
+      const first = h.added[0] ?? h.removed[0] ?? '';
+      const indent = indentColumns(first, tabSize);
+      const key = `${h.curStart}:${lineHeight}:${tabSize}:${indent}:${digest(h.removed)}`;
+      wanted.set(key, { h, pos: { index, total: hunks.length }, indent });
+    });
     for (const [key, entry] of entries) {
       if (!wanted.has(key)) {
         entries.delete(key);
         entry.inset.dispose();
       }
     }
-    for (const [key, h] of wanted) {
-      if (entries.has(key)) continue;
-      const line = h.curStart + INSET_LINE_OFFSET;
+    for (const [key, w] of wanted) {
+      const entry = entries.get(key);
+      if (entry) {
+        entry.hunk = w.h;
+        if (entry.pos.index !== w.pos.index || entry.pos.total !== w.pos.total) {
+          entry.pos = w.pos;
+          void entry.inset.webview.postMessage({ type: 'pos', ...w.pos });
+        }
+        continue;
+      }
+      const line = w.h.curStart + INSET_LINE_OFFSET;
+      const height = w.h.removed.length + 1;
       let inset: vscode.WebviewEditorInset;
       try {
-        inset = vscode.window.createWebviewTextEditorInset(editor, line, h.removed.length, {
+        inset = vscode.window.createWebviewTextEditorInset(editor, line, height, {
           enableScripts: true,
           localResourceRoots: [],
         });
@@ -98,15 +136,29 @@ export class InsetDeletedLinesRenderer implements DeletedLinesRenderer {
         // The editor went away between scheduling and drawing.
         return;
       }
+      const created: Entry = { inset, line, height, hunk: w.h, pos: w.pos };
       const map = entries;
       inset.onDidDispose(() => {
         if (map.get(key)?.inset === inset) map.delete(key);
       });
       inset.webview.onDidReceiveMessage((msg: { action?: string }) => {
-        if (msg?.action === 'keep' || msg?.action === 'undo') this.onAction(editor, h, msg.action);
+        if (msg?.action === 'ready') {
+          // Covers a count that changed while the page was still loading.
+          void inset.webview.postMessage({ type: 'pos', ...created.pos });
+        } else if (msg?.action && ACTIONS.includes(msg.action)) {
+          void this.onAction(editor, msg.action as InsetAction, created.hunk, created.pos);
+        }
       });
-      inset.webview.html = insetHtml(h, lineHeight, tabSize);
-      entries.set(key, { inset, line });
+      inset.webview.html = insetHtml({
+        removed: w.h.removed,
+        indent: w.indent,
+        lineHeight,
+        tabSize,
+        pos: w.pos,
+        nonce: crypto.randomBytes(16).toString('base64'),
+        mac: process.platform === 'darwin',
+      });
+      entries.set(key, created);
     }
   }
 
@@ -138,6 +190,20 @@ export class InsetDeletedLinesRenderer implements DeletedLinesRenderer {
     }
   }
 
+  /** For integration tests: the insets drawn in an editor, top to bottom. */
+  describe(editor: vscode.TextEditor): InsetInfo[] {
+    return [...(this.editors.get(editor)?.values() ?? [])]
+      .map((e) => ({ line: e.line, height: e.height, removed: e.hunk.removed.length, pos: { ...e.pos } }))
+      .sort((a, b) => a.line - b.line);
+  }
+
+  /** For integration tests: what a click on a toolbar button does. Tests cannot click inside a webview. */
+  async click(editor: vscode.TextEditor, index: number, action: InsetAction): Promise<void> {
+    const entry = [...(this.editors.get(editor)?.values() ?? [])].find((e) => e.pos.index === index);
+    if (!entry) throw new Error(`No inset for change ${index}`);
+    await this.onAction(editor, action, entry.hunk, entry.pos);
+  }
+
   dispose(): void {
     for (const editor of [...this.editors.keys()]) this.clear(editor);
   }
@@ -157,41 +223,4 @@ export function editorLineHeight(config: vscode.WorkspaceConfiguration): number 
   }
   if (setting < 8) return Math.round(fontSize * setting);
   return Math.round(setting);
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function insetHtml(h: Hunk, lineHeight: number, tabSize: number): string {
-  const nonce = crypto.randomBytes(16).toString('base64');
-  const lines = h.removed.map((l) => `<div class="l">${escapeHtml(lineContent(l)) || ' '}</div>`).join('');
-  return `<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
-<style>
-html, body { margin: 0; padding: 0; overflow: hidden; background: var(--vscode-editor-background); }
-.l {
-  white-space: pre; tab-size: ${tabSize};
-  font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size);
-  font-weight: var(--vscode-editor-font-weight);
-  height: ${lineHeight}px; line-height: ${lineHeight}px;
-  color: var(--vscode-editor-foreground);
-  background: var(--vscode-claudeReview-removedLineBackground, var(--vscode-diffEditor-removedLineBackground));
-}
-.bar { position: fixed; top: 0; right: 12px; display: flex; gap: 4px; height: ${lineHeight}px; align-items: center; opacity: 0.85; }
-.bar button {
-  font: inherit; font-family: var(--vscode-font-family); font-size: 11px; line-height: 1; cursor: pointer;
-  padding: 1px 6px; border-radius: 3px; border: 1px solid var(--vscode-button-border, transparent);
-  color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground);
-}
-.bar button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-</style></head>
-<body>${lines}
-<div class="bar"><button data-a="undo" title="Undo this change">Undo</button><button data-a="keep" title="Keep this change">Keep</button></div>
-<script nonce="${nonce}">
-const vscode = acquireVsCodeApi();
-for (const b of document.querySelectorAll('button')) b.addEventListener('click', () => vscode.postMessage({ action: b.dataset.a }));
-</script>
-</body></html>`;
 }

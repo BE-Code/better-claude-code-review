@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { initLog, log } from './controller/log';
 import { ReviewController } from './controller/reviewController';
 import { Capabilities, probeCapabilities } from './proposed/capabilities';
-import { InsetDeletedLinesRenderer } from './proposed/insetRenderer';
+import { InsetReviewRenderer } from './proposed/insetRenderer';
 import { registerQuickDiff } from './proposed/quickDiff';
 import { Store } from './store/store';
 import { BASELINE_SCHEME, BaselineContentProvider, baselineUri } from './ui/baselineProvider';
@@ -19,6 +19,8 @@ const PROPOSED_WARNING_KEY = 'claudeReview.proposedWarningSession';
 export interface ClaudeReviewTestApi {
   controller: ReviewController;
   caps: Capabilities;
+  /** Set when changes are drawn as insets (toolbar and removed lines) instead of CodeLens. */
+  insets?: InsetReviewRenderer;
 }
 
 export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi {
@@ -38,16 +40,30 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   const baselines = new BaselineContentProvider(controller);
   context.subscriptions.push(baselines, vscode.workspace.registerTextDocumentContentProvider(BASELINE_SCHEME, baselines));
 
-  // Deleted lines: insets when the proposal works and the setting allows, else hover and ghost text.
+  // Insets (a toolbar and the removed lines above each change) when the
+  // proposal works and the setting allows; else CodeLens, hover and ghost text.
   const useInsets = caps.insets && config().get<boolean>('useInsets', true);
   let deleted: DeletedLinesRenderer;
+  let insets: InsetReviewRenderer | undefined;
   if (useInsets) {
-    const insets = new InsetDeletedLinesRenderer((editor, hunk, action) => {
-      const loc = ReviewController.locator(hunk);
-      const cmd = action === 'keep' ? 'claudeReview.acceptChange' : 'claudeReview.rejectChange';
-      void vscode.commands.executeCommand(cmd, editor.document.uri.toString(), loc);
+    insets = new InsetReviewRenderer(async (editor, action, hunk, pos) => {
+      const uri = editor.document.uri.toString();
+      if (action === 'keep' || action === 'undo') {
+        const cmd = action === 'keep' ? 'claudeReview.acceptChange' : 'claudeReview.rejectChange';
+        await vscode.commands.executeCommand(cmd, uri, ReviewController.locator(hunk));
+      } else {
+        const step = action === 'next' ? 1 : -1;
+        await vscode.commands.executeCommand('claudeReview.goToChange', uri, (pos.index + step + pos.total) % pos.total);
+      }
+      // A click leaves keyboard focus in the webview; give it back to the
+      // editor so the review keys work. Not if the editor went away (Undo of a
+      // file Claude created deletes it).
+      if (vscode.window.visibleTextEditors.includes(editor)) {
+        await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn, preserveFocus: false });
+      }
     });
-    context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(() => insets.pruneHidden()));
+    const renderer = insets;
+    context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(() => renderer.pruneHidden()));
     deleted = insets;
   } else {
     deleted = new StableDeletedLinesRenderer();
@@ -56,8 +72,11 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   const decorations = new ReviewDecorations(controller, deleted);
   context.subscriptions.push(decorations);
 
-  const codeLens = new ReviewCodeLensProvider(controller);
-  context.subscriptions.push(codeLens, vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLens));
+  // The inset toolbar replaces the CodeLens line; showing both would repeat every button.
+  if (!useInsets) {
+    const codeLens = new ReviewCodeLensProvider(controller);
+    context.subscriptions.push(codeLens, vscode.languages.registerCodeLensProvider({ scheme: 'file' }, codeLens));
+  }
 
   context.subscriptions.push(new ReviewStatusBar(controller));
 
@@ -123,7 +142,7 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   decorations.renderAll();
 
   if (!caps.proposed) void warnProposedOnce(context);
-  return { controller, caps };
+  return { controller, caps, insets };
 }
 
 export function deactivate(): void {

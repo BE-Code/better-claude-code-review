@@ -380,7 +380,7 @@
         "claudeReview.useInsets": {
           "type": "boolean",
           "default": true,
-          "description": "Show removed lines inline in the editor when proposed APIs are available. When off, removed lines appear as a marker with a hover. Needs a window reload."
+          "description": "When proposed APIs are available, show a toolbar (Keep, Undo, previous and next change) and the removed lines inline above every change. When off, a CodeLens line has the buttons and removed lines appear as a marker with a hover. Needs a window reload."
         }
       }
     },

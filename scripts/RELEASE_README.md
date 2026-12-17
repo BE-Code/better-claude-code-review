@@ -35,7 +35,7 @@ When Claude edits a file in your open workspace:
 
 - Added and changed lines turn green.
 - Removed lines appear in red above the change, or as a marker with a hover if proposed APIs are off.
-- A line above each change reads `^ 3 of 21 v  Undo  Keep`.
+- A toolbar above each change has **Keep**, **Undo**, previous and next change, and a count such as `3 of 21`. If proposed APIs are off, a CodeLens line takes its place: `^ 3 of 21 v  Undo  Keep`. VS Code hides CodeLens when `editor.codeLens` is off.
 - A bar in the bottom right of the editor has previous and next change, **Undo All**, **Keep All**, and previous and next file.
 - The status bar shows `Claude review: change 3 of 21 · file 1 of 2`. Click it to open the review list in the Explorer.
 

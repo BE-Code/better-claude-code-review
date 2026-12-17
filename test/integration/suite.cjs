@@ -80,7 +80,7 @@ test('loads a pending review left by an earlier session', async () => {
   assert.ok(!inList('seeded.txt'));
 });
 
-test('Claude edits an open file: hunks, CodeLens, typing outside, Undo, VS Code undo, Keep All', async () => {
+test('Claude edits an open file: hunks, toolbar or CodeLens, typing outside, Undo, VS Code undo, Keep All', async () => {
   const base = lines('l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8');
   fs.writeFileSync(file('a.txt'), base);
   const editor = await open('a.txt');
@@ -91,17 +91,32 @@ test('Claude edits an open file: hunks, CodeLens, typing outside, Undo, VS Code 
   const t = tracked('a.txt');
   assert.strictEqual(t.model.baselineText(), base);
 
-  // CodeLens: 5 per hunk, with a live count.
   await sleep(300);
   const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', editor.document.uri);
   const ours = lenses.filter((l) => l.command && ['claudeReview.goToChange', 'claudeReview.rejectChange', 'claudeReview.acceptChange', ''].includes(l.command.command));
-  assert.strictEqual(ours.length, 15, `lenses: ${ours.map((l) => l.command.title).join(', ')}`);
-  assert.deepStrictEqual(
-    ours.slice(0, 5).map((l) => l.command.title),
-    ['$(chevron-up)', '1 of 3', '$(chevron-down)', 'Undo', 'Keep'],
-  );
-  // The deletion-only hunk (l6 removed) anchors on the line where l6 used to be: "l7", line 5.
-  assert.strictEqual(ours[5].range.start.line, 5);
+  if (MODE === 'stable') {
+    // CodeLens: 5 per hunk, with a live count.
+    assert.strictEqual(ours.length, 15, `lenses: ${ours.map((l) => l.command.title).join(', ')}`);
+    assert.deepStrictEqual(
+      ours.slice(0, 5).map((l) => l.command.title),
+      ['$(chevron-up)', '1 of 3', '$(chevron-down)', 'Undo', 'Keep'],
+    );
+    // The deletion-only hunk (l6 removed) anchors on the line where l6 used to be: "l7", line 5.
+    assert.strictEqual(ours[5].range.start.line, 5);
+  } else {
+    // The inset toolbar replaces the CodeLens: one inset per hunk, a toolbar
+    // row plus the removed lines, sitting below line `line` (above the hunk).
+    assert.strictEqual(ours.length, 0, `lenses: ${ours.map((l) => l.command.title).join(', ')}`);
+    await waitFor('3 insets', () => api.insets.describe(editor).length === 3, 8000, 'a.txt');
+    assert.deepStrictEqual(
+      api.insets.describe(editor).map((i) => [i.line, i.height, i.removed, `${i.pos.index + 1} of ${i.pos.total}`]),
+      [
+        [0, 2, 1, '1 of 3'], // L2 changed: toolbar + "l2"
+        [4, 2, 1, '2 of 3'], // l6 removed, above "l7" (line 5)
+        [6, 1, 0, '3 of 3'], // l9 added: toolbar only
+      ],
+    );
+  }
 
   // Typing outside every hunk does not create a hunk; the baseline follows.
   await editor.edit((eb) => eb.insert(new vscode.Position(0, 0), 'top '));
@@ -149,6 +164,33 @@ test('Claude edits an open file: hunks, CodeLens, typing outside, Undo, VS Code 
   await editor.document.save();
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   await waitFor('baseline deleted after the document closes', () => !fs.existsSync(storePath), 60000);
+});
+
+test('inset toolbar: next, Keep and Undo; the count follows', async () => {
+  if (MODE !== 'proposed') return;
+  fs.writeFileSync(file('tb.txt'), lines('1', '2', '3', '4', '5', '6'));
+  const editor = await open('tb.txt');
+  claudeEdit('tb.txt', lines('1', 'TWO', '3', '4', 'FIVE', '6'));
+  await waitFor('2 hunks', () => hunkCount('tb.txt') === 2, 8000, 'tb.txt');
+  const positions = () => api.insets.describe(editor).map((i) => `${i.pos.index + 1} of ${i.pos.total}`);
+  await waitFor('2 toolbars', () => positions().join() === '1 of 2,2 of 2', 8000, 'tb.txt');
+
+  // Next from the first change moves the cursor to the second.
+  await api.insets.click(editor, 0, 'next');
+  assert.strictEqual(editor.selection.active.line, 4);
+  assert.strictEqual(vscode.window.activeTextEditor, editor, 'focus is back in the editor');
+
+  // Keep the second change: one toolbar left, its count updated.
+  await api.insets.click(editor, 1, 'keep');
+  assert.strictEqual(hunkCount('tb.txt'), 1);
+  await waitFor('count updated', () => positions().join() === '1 of 1', 8000, 'tb.txt');
+
+  // Undo the first change: the line comes back and the toolbar goes.
+  await api.insets.click(editor, 0, 'undo');
+  await waitFor('undone', () => hunkCount('tb.txt') === 0, 8000, 'tb.txt');
+  assert.strictEqual(editor.document.lineAt(1).text, '2');
+  await waitFor('no toolbars', () => api.insets.describe(editor).length === 0, 8000, 'tb.txt');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 });
 
 test('Claude edits a file that is not open; Undo All restores it on disk', async () => {

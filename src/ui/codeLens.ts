@@ -3,6 +3,7 @@ import { ReviewController } from '../controller/reviewController';
 
 /**
  * Above every hunk, five lenses on one line:  ^  3 of 21  v  Undo  Keep.
+ * Only registered when insets are not in use: the inset toolbar replaces it.
  * VS Code puts a "|" between lenses on the same line; we accept that.
  * Titles are computed each time VS Code asks, so the count is always live.
  */

@@ -4,8 +4,9 @@ import { lineContent } from '../model/lines';
 
 /**
  * Shows the lines a hunk removed. There is a proposed implementation (editor
- * insets, in src/proposed/) and this stable one; extension.ts picks one from
- * the probed capabilities.
+ * insets, in src/proposed/, which also draw a toolbar above every change) and
+ * this stable one, used with the CodeLens; extension.ts picks one from the
+ * probed capabilities.
  */
 export interface DeletedLinesRenderer extends vscode.Disposable {
   /** Draw the removed lines of `hunks` in `editor`, replacing whatever was drawn before. */

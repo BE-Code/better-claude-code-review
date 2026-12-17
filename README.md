@@ -25,8 +25,8 @@ VS Code extension: reads events, recomputes hunks (baseline vs current), draws t
 | `src/model/` | Pure TypeScript review model, no `vscode` import. Holds baseline and current text and recomputes hunks. |
 | `src/store/` | Reads and writes the store. Mirrors the hook's layout and key function. |
 | `src/controller/` | Tracks files, processes events, decides whose change each document edit is, and carries out Keep and Undo. |
-| `src/ui/` | Decorations, CodeLens, status bar, review list, commands, and the stable deleted-lines fallback. |
-| `src/proposed/` | The only code that touches proposed APIs: capability probe, insets, quick diff, type files. |
+| `src/ui/` | Decorations, status bar, review list, commands, and the stable fallbacks (CodeLens, deleted-lines marker). |
+| `src/proposed/` | The only code that touches proposed APIs: capability probe, insets (toolbar and removed lines above each change), quick diff, type files. |
 | `scripts/` | Installer, uninstaller (bundled to single files), packaging. |
 | `test/` | Unit tests (vitest) and integration tests that run inside VS Code. |
 
@@ -78,15 +78,16 @@ A Marketplace build would remove `enabledApiProposals` from `package.json` and t
 
 The automated tests cannot see the screen. Settled from VS Code 1.151's source:
 
-- **Inset line offset.** `createWebviewTextEditorInset(editor, line, …)` becomes a view zone with `afterLineNumber = line + 1` (1-based), so the inset sits *below* zero-based `line`. `INSET_LINE_OFFSET = -1` in `src/proposed/insetRenderer.ts` puts removed lines above the hunk. `-1` (top of file) becomes `afterLineNumber 0`, above line 1.
+- **Inset line offset.** `createWebviewTextEditorInset(editor, line, …)` becomes a view zone with `afterLineNumber = line + 1` (1-based), so the inset sits *below* zero-based `line`. `INSET_LINE_OFFSET = -1` in `src/proposed/insetRenderer.ts` puts the inset (toolbar, then removed lines) above the hunk. `-1` (top of file) becomes `afterLineNumber 0`, above line 1.
 - **`editor/content` arguments.** The floating toolbar passes the editor's document URI to the command and evaluates `when` in the editor's own context, so `resourcePath in claudeReview.pendingPaths` should work per editor in split view. It is placed bottom right.
 
 Still to check by eye:
 
 - Inset position and height, while scrolling, with word wrap on, and at different zoom levels.
 - Where the `editor/content` buttons appear, whether icon items show only the icon and text items show their title, and whether the two groups make one bar with a separator or two bars.
-- How the CodeLens line looks with VS Code's `|` separators. Are the chevrons easy to click, and does `3 of 21` read as plain text?
-- Order of CodeLens and inset when both sit above the same line.
+- The inset toolbar: button sizes against the line height at different font sizes, its indent lining up with the code (including tab-indented code), and the colours in light, dark and high contrast themes.
+- That a click on a toolbar button hands keyboard focus back to the editor without a flicker.
+- How the stable CodeLens line looks with VS Code's `|` separators. Are the chevrons easy to click, and does `3 of 21` read as plain text?
 - Classification relies on a document reloaded from disk reporting `isDirty: false` in its change event. The integration tests check this in VS Code 1.151.
 - Quick diff gutter markers without Git, and alongside Git's in a repo.
 - That the installed `.vsix` works with only the `argv.json` entry and no command-line flag.
