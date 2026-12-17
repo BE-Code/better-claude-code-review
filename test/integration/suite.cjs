@@ -193,6 +193,38 @@ test('inset toolbar: next, Keep and Undo; the count follows', async () => {
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 });
 
+test('inset toolbar: buttons follow the right edge of the visible area', async () => {
+  if (MODE !== 'proposed') return;
+  const layoutOf = (editor) => api.insets.describe(editor)[0]?.layout;
+
+  // Short lines: the inset is exactly as wide as the visible area.
+  fs.writeFileSync(file('narrow.txt'), lines('a', 'b', 'c'));
+  let editor = await open('narrow.txt');
+  claudeEdit('narrow.txt', lines('a', 'B', 'c'));
+  await waitFor('narrow layout measured', () => layoutOf(editor), 8000, 'narrow.txt');
+  let l = layoutOf(editor);
+  assert.ok(Math.abs(l.right - l.width) <= 1, `narrow: ${JSON.stringify(l)}`);
+  await vscode.commands.executeCommand('claudeReview.keepFile');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+  // A long line makes the inset wider than the window: the buttons move to
+  // the visible edge, and follow it when the editor scrolls sideways.
+  fs.writeFileSync(file('wide.txt'), lines('a', 'b', 'x'.repeat(3000)));
+  editor = await open('wide.txt');
+  claudeEdit('wide.txt', lines('A', 'b', 'x'.repeat(3000)));
+  // VS Code widens the view zones once it has measured the long line.
+  await waitFor('wide layout measured', () => layoutOf(editor)?.width > 5000, 8000, 'wide.txt').catch((e) => {
+    throw new Error(`${e.message} layout=${JSON.stringify(layoutOf(editor))}`);
+  });
+  l = layoutOf(editor);
+  assert.ok(l.right > 100 && l.right < 4000, `edge is inside the window: ${JSON.stringify(l)}`);
+  const before = l.right;
+  editor.revealRange(new vscode.Range(2, 1500, 2, 1500), vscode.TextEditorRevealType.InCenter);
+  await waitFor('edge follows the scroll', () => layoutOf(editor).right > before + 1000, 8000, 'wide.txt');
+  await vscode.commands.executeCommand('claudeReview.keepFile');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
 test('Claude edits a file that is not open; Undo All restores it on disk', async () => {
   const base = lines('one', 'two', 'three');
   fs.writeFileSync(file('b.txt'), base);

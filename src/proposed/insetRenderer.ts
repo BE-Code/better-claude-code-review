@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { Hunk } from '../model/hunks';
 import { DeletedLinesRenderer } from '../ui/deletedLines';
-import { InsetPosition, indentColumns, insetHtml } from './insetHtml';
+import { InsetPosition, insetHtml } from './insetHtml';
 
 /**
  * Added to a hunk's first current line to get the `line` passed to
@@ -40,6 +40,14 @@ interface Entry {
   /** Updated on every render: a Keep above this change moves its baseStart without moving the inset. */
   hunk: Hunk;
   pos: InsetPosition;
+  /** Where the webview measured the visible area to end, once it has. */
+  layout?: InsetLayout;
+}
+
+/** Inset width and the x where its visible part ends, in pixels, as the webview measured them. */
+export interface InsetLayout {
+  width: number;
+  right: number;
 }
 
 /** One inset, as integration tests see it. */
@@ -48,6 +56,7 @@ export interface InsetInfo {
   height: number;
   removed: number;
   pos: InsetPosition;
+  layout?: InsetLayout;
 }
 
 /**
@@ -101,12 +110,10 @@ export class InsetReviewRenderer implements DeletedLinesRenderer {
     const lineHeight = editorLineHeight(config);
     const tabSize = typeof editor.options.tabSize === 'number' ? editor.options.tabSize : 4;
 
-    const wanted = new Map<string, { h: Hunk; pos: InsetPosition; indent: number }>();
+    const wanted = new Map<string, { h: Hunk; pos: InsetPosition }>();
     hunks.forEach((h, index) => {
-      const first = h.added[0] ?? h.removed[0] ?? '';
-      const indent = indentColumns(first, tabSize);
-      const key = `${h.curStart}:${lineHeight}:${tabSize}:${indent}:${digest(h.removed)}`;
-      wanted.set(key, { h, pos: { index, total: hunks.length }, indent });
+      const key = `${h.curStart}:${lineHeight}:${tabSize}:${digest(h.removed)}`;
+      wanted.set(key, { h, pos: { index, total: hunks.length } });
     });
     for (const [key, entry] of entries) {
       if (!wanted.has(key)) {
@@ -141,8 +148,12 @@ export class InsetReviewRenderer implements DeletedLinesRenderer {
       inset.onDidDispose(() => {
         if (map.get(key)?.inset === inset) map.delete(key);
       });
-      inset.webview.onDidReceiveMessage((msg: { action?: string }) => {
-        if (msg?.action === 'ready') {
+      inset.webview.onDidReceiveMessage((msg: { action?: string; width?: unknown; right?: unknown }) => {
+        if (msg?.action === 'layout') {
+          if (typeof msg.width === 'number' && typeof msg.right === 'number') {
+            created.layout = { width: msg.width, right: msg.right };
+          }
+        } else if (msg?.action === 'ready') {
           // Covers a count that changed while the page was still loading.
           void inset.webview.postMessage({ type: 'pos', ...created.pos });
         } else if (msg?.action && ACTIONS.includes(msg.action)) {
@@ -151,7 +162,6 @@ export class InsetReviewRenderer implements DeletedLinesRenderer {
       });
       inset.webview.html = insetHtml({
         removed: w.h.removed,
-        indent: w.indent,
         lineHeight,
         tabSize,
         pos: w.pos,
@@ -193,7 +203,13 @@ export class InsetReviewRenderer implements DeletedLinesRenderer {
   /** For integration tests: the insets drawn in an editor, top to bottom. */
   describe(editor: vscode.TextEditor): InsetInfo[] {
     return [...(this.editors.get(editor)?.values() ?? [])]
-      .map((e) => ({ line: e.line, height: e.height, removed: e.hunk.removed.length, pos: { ...e.pos } }))
+      .map((e) => ({
+        line: e.line,
+        height: e.height,
+        removed: e.hunk.removed.length,
+        pos: { ...e.pos },
+        layout: e.layout && { ...e.layout },
+      }))
       .sort((a, b) => a.line - b.line);
   }
 

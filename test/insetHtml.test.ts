@@ -1,31 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { indentColumns, insetHtml, InsetHtmlOptions, MAX_TOOLBAR_INDENT, positionText } from '../src/proposed/insetHtml';
+import { insetHtml, InsetHtmlOptions, positionText, TOOLBAR_RIGHT_MARGIN } from '../src/proposed/insetHtml';
 
 const base: InsetHtmlOptions = {
   removed: [],
-  indent: 0,
   lineHeight: 21,
   tabSize: 4,
   pos: { index: 0, total: 3 },
   nonce: 'abc123',
   mac: true,
 };
-
-describe('indentColumns', () => {
-  it('counts spaces and expands tabs to tab stops', () => {
-    expect(indentColumns('    x', 4)).toBe(4);
-    expect(indentColumns('\tx', 4)).toBe(4);
-    expect(indentColumns('  \tx', 4)).toBe(4);
-    expect(indentColumns('\t\tx', 2)).toBe(4);
-    expect(indentColumns(' \t x', 8)).toBe(9);
-  });
-
-  it('is zero for an unindented or empty line', () => {
-    expect(indentColumns('x', 4)).toBe(0);
-    expect(indentColumns('', 4)).toBe(0);
-    expect(indentColumns('\n', 4)).toBe(0);
-  });
-});
 
 describe('insetHtml', () => {
   it('shows the position, all four buttons and no removed lines for an addition', () => {
@@ -48,9 +31,11 @@ describe('insetHtml', () => {
     expect(insetHtml({ ...base, pos: { index: 0, total: 1 } })).toContain('<body class="single">');
   });
 
-  it('indents the toolbar in columns, capped', () => {
-    expect(insetHtml({ ...base, indent: 8 })).toContain('padding-left: 8ch');
-    expect(insetHtml({ ...base, indent: 500 })).toContain(`padding-left: ${MAX_TOOLBAR_INDENT}ch`);
+  it('puts the buttons at the right, Keep last', () => {
+    const html = insetHtml(base);
+    expect(html).toContain(`right: ${TOOLBAR_RIGHT_MARGIN}px;`);
+    const order = ['prev', 'next', 'undo', 'keep'].map((a) => html.indexOf(`data-a="${a}"`));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
   it('uses the nonce for the script and allows no other script', () => {

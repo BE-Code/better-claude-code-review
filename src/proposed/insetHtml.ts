@@ -1,12 +1,14 @@
 import { lineContent } from '../model/lines';
 
 /**
- * The HTML of one review inset: a toolbar row (Keep, Undo, previous and next
- * change, "2 of 5") above the lines the change removed, if any.
+ * The HTML of one review inset: a toolbar row (previous and next change,
+ * "2 of 5", Undo, Keep) above the lines the change removed, if any.
  *
  * No `vscode` import, so unit tests can check it. The webview talks to the
- * extension with messages: it posts `{ action }` for a click and `ready` once
- * loaded, and receives `{ type: 'pos', index, total }` when the count changes.
+ * extension with messages. It posts `{ action }` for a click, `ready` once
+ * loaded, and `{ action: 'layout', width, right }` when it has measured where
+ * the visible area ends. It receives `{ type: 'pos', index, total }` when the
+ * count changes.
  */
 
 export interface InsetPosition {
@@ -18,8 +20,6 @@ export interface InsetPosition {
 
 export interface InsetHtmlOptions {
   removed: readonly string[];
-  /** Indentation of the change's first line, in columns, so the toolbar lines up with the code. */
-  indent: number;
   lineHeight: number;
   tabSize: number;
   pos: InsetPosition;
@@ -28,19 +28,14 @@ export interface InsetHtmlOptions {
   mac: boolean;
 }
 
-/** Leading whitespace of a line in columns, with tabs expanded to tab stops. */
-export function indentColumns(line: string, tabSize: number): number {
-  let col = 0;
-  for (const ch of line) {
-    if (ch === ' ') col++;
-    else if (ch === '\t') col += tabSize - (col % tabSize);
-    else break;
-  }
-  return col;
-}
+/** Gap between the buttons and the right edge of the visible editor area, in pixels. */
+export const TOOLBAR_RIGHT_MARGIN = 12;
 
-/** Most columns the toolbar is indented, so it stays on screen for deeply nested code. */
-export const MAX_TOOLBAR_INDENT = 40;
+/**
+ * Width of the strips that measure the visible area (see the script). Each
+ * strip reports its visible part at 1 px steps, so the edge is exact to 1 px.
+ */
+export const STRIP_WIDTH = 32;
 
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -70,7 +65,6 @@ const ICONS = {
 
 export function insetHtml(o: InsetHtmlOptions): string {
   const keys = o.mac ? KEYS.mac : KEYS.other;
-  const indent = Math.min(o.indent, MAX_TOOLBAR_INDENT);
   const removed = o.removed.map((l) => `<div class="l">${escapeHtml(lineContent(l)) || ' '}</div>`).join('');
   const single = o.pos.total <= 1 ? ' class="single"' : '';
   return `<!DOCTYPE html>
@@ -78,12 +72,13 @@ export function insetHtml(o: InsetHtmlOptions): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${o.nonce}';">
 <style>
 html, body { margin: 0; padding: 0; overflow: hidden; background: var(--vscode-editor-background); }
-.tb {
-  height: ${o.lineHeight}px; box-sizing: border-box; display: flex; align-items: center; gap: 4px;
-  /* ch in the editor font is one column, so the toolbar starts where the code does. */
-  font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size);
-  padding-left: ${indent}ch; white-space: nowrap; user-select: none;
+.tb { position: relative; height: ${o.lineHeight}px; user-select: none; }
+.btns {
+  position: absolute; top: 0; bottom: 0; right: ${TOOLBAR_RIGHT_MARGIN}px;
+  display: flex; align-items: center; gap: 4px; white-space: nowrap;
 }
+.strips { position: absolute; top: 0; left: 0; height: 1px; width: 100%; pointer-events: none; }
+.strips div { position: absolute; top: 0; height: 1px; }
 button {
   display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
   height: ${Math.max(16, o.lineHeight - 4)}px; padding: 0 8px; margin: 0;
@@ -120,13 +115,16 @@ body.single .multi { display: none; }
 }
 </style></head>
 <body${single}>
-<div class="tb" role="toolbar" aria-label="Review this change">
-<button class="keep" data-a="keep" title="Keep this change (${keys.keep})">${ICONS.keep}Keep</button>
-<button class="undo" data-a="undo" title="Undo this change (${keys.undo})">${ICONS.undo}Undo</button>
-<span class="sep multi"></span>
+<div class="tb" id="tb">
+<div class="strips" id="strips"></div>
+<div class="btns" id="btns" role="toolbar" aria-label="Review this change">
 <button class="nav multi" data-a="prev" title="Previous change (${keys.prev})" aria-label="Previous change">${ICONS.prev}</button>
 <span class="pos multi" id="pos">${positionText(o.pos)}</span>
 <button class="nav multi" data-a="next" title="Next change (${keys.next})" aria-label="Next change">${ICONS.next}</button>
+<span class="sep multi"></span>
+<button class="undo" data-a="undo" title="Undo this change (${keys.undo})">${ICONS.undo}Undo</button>
+<button class="keep" data-a="keep" title="Keep this change (${keys.keep})">${ICONS.keep}Keep</button>
+</div>
 </div>${removed}
 <script nonce="${o.nonce}">
 const vscode = acquireVsCodeApi();
@@ -140,6 +138,57 @@ window.addEventListener('message', (e) => {
   pos.textContent = (m.index + 1) + ' of ' + m.total;
   document.body.classList.toggle('single', m.total <= 1);
 });
+
+// Keep the buttons at the right edge of the visible editor area.
+// VS Code makes an inset as wide as the editor's scroll width: wider than the
+// window when a line is long, and it scrolls sideways with the code. A webview
+// cannot see the editor's scroll position, but an IntersectionObserver reports
+// the part of an element that is on screen after the editor clips it. The row
+// is tiled with ${STRIP_WIDTH} px strips, each reporting at 1 px steps, and the
+// rightmost visible part of any strip is the visible edge. Until it reports,
+// the CSS default (right of the inset) applies.
+const btns = document.getElementById('btns');
+const strips = document.getElementById('strips');
+const STRIP = ${STRIP_WIDTH};
+const MARGIN = ${TOOLBAR_RIGHT_MARGIN};
+const thresholds = Array.from({ length: STRIP + 1 }, (_, i) => i / STRIP);
+const visibleRight = new Map();
+let observer;
+let lastRight = -1;
+let builtWidth = -1;
+function place() {
+  let right = -1;
+  for (const r of visibleRight.values()) right = Math.max(right, r);
+  if (right <= 0 || right === lastRight) return;
+  lastRight = right;
+  btns.style.right = Math.max(0, window.innerWidth - right) + MARGIN + 'px';
+  vscode.postMessage({ action: 'layout', width: window.innerWidth, right: right });
+}
+function build() {
+  const width = window.innerWidth;
+  if (width === builtWidth || !('IntersectionObserver' in window)) return;
+  builtWidth = width;
+  if (observer) observer.disconnect();
+  visibleRight.clear();
+  lastRight = -1;
+  strips.textContent = '';
+  observer = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting && e.intersectionRect.width > 0) visibleRight.set(e.target, e.intersectionRect.right);
+      else visibleRight.delete(e.target);
+    }
+    place();
+  }, { threshold: thresholds });
+  for (let x = 0; x < width; x += STRIP) {
+    const s = document.createElement('div');
+    s.style.left = x + 'px';
+    s.style.width = Math.min(STRIP, width - x) + 'px';
+    strips.appendChild(s);
+    observer.observe(s);
+  }
+}
+build();
+window.addEventListener('resize', build);
 vscode.postMessage({ action: 'ready' });
 </script>
 </body></html>`;
