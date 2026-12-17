@@ -153,6 +153,16 @@
     "menus": {
       "editor/content": [
         {
+          "command": "claudeReview.toolbar.keepFile",
+          "group": "0_file@1",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
+          "command": "claudeReview.toolbar.undoFile",
+          "group": "0_file@2",
+          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
+        },
+        {
           "command": "claudeReview.prevChange",
           "group": "1_hunks@1",
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
@@ -160,16 +170,6 @@
         {
           "command": "claudeReview.nextChange",
           "group": "1_hunks@2",
-          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
-        },
-        {
-          "command": "claudeReview.toolbar.undoFile",
-          "group": "1_hunks@3",
-          "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
-        },
-        {
-          "command": "claudeReview.toolbar.keepFile",
-          "group": "1_hunks@4",
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
         },
         {
