@@ -434,6 +434,21 @@ test('review finding: file commands work from the diff editor\'s baseline side',
   await waitFor('l kept', () => !inList('l.txt'), 8000, 'l.txt');
 });
 
+test('floating bar: Keep All and Undo All copies act on the editor they are in', async () => {
+  fs.writeFileSync(file('bar.txt'), lines('p', 'q'));
+  fs.writeFileSync(file('bar2.txt'), lines('r', 's'));
+  claudeEdit('bar.txt', lines('P', 'q'));
+  claudeEdit('bar2.txt', lines('R', 's'));
+  await waitFor('both listed', () => inList('bar.txt') && inList('bar2.txt'), 8000, 'bar.txt');
+  // The editor/content bar passes the editor's document URI.
+  await vscode.commands.executeCommand('claudeReview.toolbar.keepFile', vscode.Uri.file(file('bar.txt')));
+  await waitFor('bar kept', () => !inList('bar.txt'), 8000, 'bar.txt');
+  assert.strictEqual(fs.readFileSync(file('bar.txt'), 'utf8'), lines('P', 'q'));
+  await vscode.commands.executeCommand('claudeReview.toolbar.undoFile', vscode.Uri.file(file('bar2.txt')));
+  await waitFor('bar2 undone', () => !inList('bar2.txt'), 8000, 'bar2.txt');
+  assert.strictEqual(fs.readFileSync(file('bar2.txt'), 'utf8'), lines('r', 's'));
+});
+
 module.exports.run = async function run() {
   let failures = 0;
   for (const { name, fn } of tests) {

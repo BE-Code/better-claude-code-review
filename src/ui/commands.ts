@@ -151,6 +151,10 @@ export function registerCommands(
   reg('claudeReview.undoFile', undoFile);
   reg('claudeReview.tree.keepFile', keepFile);
   reg('claudeReview.tree.undoFile', undoFile);
+  // The floating editor bar's copies have no keybinding: VS Code writes a
+  // command's keybinding into a text button's label there.
+  reg('claudeReview.toolbar.keepFile', keepFile);
+  reg('claudeReview.toolbar.undoFile', undoFile);
 
   reg('claudeReview.keepAllFiles', async () => {
     const n = controller.reviewList().length;

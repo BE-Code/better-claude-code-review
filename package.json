@@ -78,6 +78,16 @@
         "category": "Claude Review"
       },
       {
+        "command": "claudeReview.toolbar.undoFile",
+        "title": "Undo",
+        "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.toolbar.keepFile",
+        "title": "Keep",
+        "category": "Claude Review"
+      },
+      {
         "command": "claudeReview.prevFile",
         "title": "Previous File",
         "category": "Claude Review",
@@ -153,12 +163,12 @@
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
         },
         {
-          "command": "claudeReview.undoFile",
+          "command": "claudeReview.toolbar.undoFile",
           "group": "1_hunks@3",
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
         },
         {
-          "command": "claudeReview.keepFile",
+          "command": "claudeReview.toolbar.keepFile",
           "group": "1_hunks@4",
           "when": "claudeReview.proposedEnabled && resourcePath in claudeReview.pendingPaths"
         },
@@ -304,6 +314,14 @@
         },
         {
           "command": "claudeReview.goToChange",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.toolbar.undoFile",
+          "when": "false"
+        },
+        {
+          "command": "claudeReview.toolbar.keepFile",
           "when": "false"
         }
       ]
