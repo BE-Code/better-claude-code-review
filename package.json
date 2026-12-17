@@ -407,7 +407,7 @@
         "id": "claudeReview.addedLineBackground",
         "description": "Background of lines Claude added or changed, while they are under review.",
         "defaults": {
-          "dark": "#2ea04359",
+          "dark": "#2ea04330",
           "light": "#2ea04340",
           "highContrast": "diffEditor.insertedLineBackground",
           "highContrastLight": "diffEditor.insertedLineBackground"
@@ -417,7 +417,7 @@
         "id": "claudeReview.removedLineBackground",
         "description": "Background of lines Claude removed, shown above the change while it is under review.",
         "defaults": {
-          "dark": "#f8514959",
+          "dark": "#f8514930",
           "light": "#f8514940",
           "highContrast": "diffEditor.removedLineBackground",
           "highContrastLight": "diffEditor.removedLineBackground"
