@@ -45,6 +45,11 @@ export function positionText(pos: InsetPosition): string {
   return `${pos.index + 1} of ${pos.total}`;
 }
 
+/** The widest position label for `total` changes: with tabular digits, "total of total". */
+export function widestText(total: number): string {
+  return `${total} of ${total}`;
+}
+
 // The default keybindings from package.json. A user who rebinds them sees the
 // old keys in these tooltips; the extension API cannot read keybindings.
 const KEYS = {
@@ -100,10 +105,16 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
   width: 1px; height: 60%; margin: 0 4px;
   background: var(--vscode-editorWidget-border, var(--vscode-descriptionForeground)); opacity: 0.5;
 }
+.navgrp { display: flex; align-items: center; gap: 0; }
+/* As wide as the widest label for this total ("21 of 21"), so the buttons do
+   not shift between changes, and no wider. A hidden copy sets the width. */
 .pos {
+  display: inline-grid; padding: 0 2px; text-align: center;
   font-family: var(--vscode-font-family); font-size: 12px; color: var(--vscode-descriptionForeground);
-  min-width: 4em; text-align: center; font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums;
 }
+.pos > span { grid-area: 1 / 1; }
+.pos > .ghost { visibility: hidden; }
 body.single .multi { display: none; }
 .l {
   white-space: pre; tab-size: ${o.tabSize};
@@ -118,9 +129,11 @@ body.single .multi { display: none; }
 <div class="tb" id="tb">
 <div class="strips" id="strips"></div>
 <div class="btns" id="btns" role="toolbar" aria-label="Review this change">
-<button class="nav multi" data-a="prev" title="Previous change (${keys.prev})" aria-label="Previous change">${ICONS.prev}</button>
-<span class="pos multi" id="pos">${positionText(o.pos)}</span>
-<button class="nav multi" data-a="next" title="Next change (${keys.next})" aria-label="Next change">${ICONS.next}</button>
+<span class="navgrp multi">
+<button class="nav" data-a="prev" title="Previous change (${keys.prev})" aria-label="Previous change">${ICONS.prev}</button>
+<span class="pos"><span id="pos">${positionText(o.pos)}</span><span class="ghost" id="ghost" aria-hidden="true">${widestText(o.pos.total)}</span></span>
+<button class="nav" data-a="next" title="Next change (${keys.next})" aria-label="Next change">${ICONS.next}</button>
+</span>
 <span class="sep multi"></span>
 <button class="undo" data-a="undo" title="Undo this change (${keys.undo})">${ICONS.undo}Undo</button>
 <button class="keep" data-a="keep" title="Keep this change (${keys.keep})">${ICONS.keep}Keep</button>
@@ -129,6 +142,7 @@ body.single .multi { display: none; }
 <script nonce="${o.nonce}">
 const vscode = acquireVsCodeApi();
 const pos = document.getElementById('pos');
+const ghost = document.getElementById('ghost');
 for (const b of document.querySelectorAll('button[data-a]')) {
   b.addEventListener('click', () => vscode.postMessage({ action: b.dataset.a }));
 }
@@ -136,6 +150,7 @@ window.addEventListener('message', (e) => {
   const m = e.data;
   if (!m || m.type !== 'pos') return;
   pos.textContent = (m.index + 1) + ' of ' + m.total;
+  ghost.textContent = m.total + ' of ' + m.total;
   document.body.classList.toggle('single', m.total <= 1);
 });
 

@@ -53,4 +53,10 @@ describe('insetHtml', () => {
   it('formats the position one-based', () => {
     expect(positionText({ index: 4, total: 21 })).toBe('5 of 21');
   });
+
+  it('sizes the position to the widest label for the total, hidden from screen readers', () => {
+    const html = insetHtml({ ...base, pos: { index: 4, total: 21 } });
+    expect(html).toContain('<span id="pos">5 of 21</span><span class="ghost" id="ghost" aria-hidden="true">21 of 21</span>');
+    expect(html).not.toContain('min-width');
+  });
 });
