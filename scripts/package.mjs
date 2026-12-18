@@ -1,5 +1,5 @@
 // Builds the .vsix and assembles release/ with everything a user needs:
-//   claude-edit-review-<version>.vsix, install.js, uninstall.js, hook.js, README.md
+//   claude-review-<version>.vsix, install.js, uninstall.js, hook.js, README.md
 // Run through `npm run package`, which type-checks, tests and bundles first.
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';

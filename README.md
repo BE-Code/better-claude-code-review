@@ -68,7 +68,7 @@ node test/integration/run.mjs stable     # one mode only
 npm run package      # typecheck, test, bundle, then release/ with the .vsix, installer, hook and README
 ```
 
-Press F5 and choose **Run Extension**. `.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-edit-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks.
+Press F5 and choose **Run Extension**. `.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks.
 
 The integration tests launch the installed VS Code (or `VSCODE_PATH`) with a throwaway profile, workspace and store (`CLAUDE_REVIEW_HOME`). They simulate Claude by calling the real hook around disk writes, then drive the extension's commands and VS Code's Undo.
 
