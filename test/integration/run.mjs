@@ -46,7 +46,7 @@ for (const mode of modes) {
         '--skip-release-notes',
         `--user-data-dir=${path.join(tmp, 'user')}`,
         `--extensions-dir=${path.join(tmp, 'ext')}`,
-        ...(mode === 'proposed' ? ['--enable-proposed-api=be-code.claude-edit-review'] : []),
+        ...(mode === 'proposed' ? ['--enable-proposed-api=be-code.claude-review'] : []),
       ],
       extensionTestsEnv: {
         CLAUDE_REVIEW_HOME: home,

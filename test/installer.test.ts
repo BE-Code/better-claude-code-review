@@ -108,9 +108,9 @@ describe('install.js --dry-run', () => {
   it('changes nothing and reports what it would do', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-inst-'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-pkg-'));
-    fs.writeFileSync(path.join(dir, 'claude-edit-review-0.1.0.vsix'), 'stub');
+    fs.writeFileSync(path.join(dir, 'claude-review-0.1.0.vsix'), 'stub');
     fs.copyFileSync(path.resolve(__dirname, '../hook/hook.js'), path.join(dir, 'hook.js'));
-    const res = spawnSync(process.execPath, [path.resolve(__dirname, '../scripts/install.js'), '--dry-run', '--vsix', path.join(dir, 'claude-edit-review-0.1.0.vsix')], {
+    const res = spawnSync(process.execPath, [path.resolve(__dirname, '../scripts/install.js'), '--dry-run', '--vsix', path.join(dir, 'claude-review-0.1.0.vsix')], {
       env: { ...process.env, CLAUDE_REVIEW_INSTALL_HOME: home },
       encoding: 'utf8',
     });

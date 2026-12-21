@@ -1,5 +1,5 @@
 {
-  "name": "claude-edit-review",
+  "name": "claude-review",
   "displayName": "Claude Edit Review",
   "description": "Review every edit Claude Code makes as inline changes you can keep or undo, per change or per file, without Git.",
   "version": "0.1.0",

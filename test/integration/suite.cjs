@@ -8,7 +8,7 @@ const path = require('path');
 const MODE = process.env.CR_MODE;
 const WS = fs.realpathSync.native(process.env.CR_WORKSPACE);
 const hook = require(process.env.CR_HOOK);
-const EXT_ID = 'be-code.claude-edit-review';
+const EXT_ID = 'be-code.claude-review';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function state(name) {

@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 
-const EXTENSION_ID = 'be-code.claude-edit-review';
+const EXTENSION_ID = 'be-code.claude-review';
 const HOOK_MATCHER = 'Edit|MultiEdit|Write';
 const FORMAT = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } };
 
