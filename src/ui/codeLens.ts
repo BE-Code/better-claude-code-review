@@ -18,7 +18,7 @@ export class ReviewCodeLensProvider implements vscode.CodeLensProvider, vscode.D
 
   provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
     const t = this.controller.getForDocument(doc);
-    if (!t) return [];
+    if (!t || t.detached) return [];
     const hunks = t.model.exactHunks();
     const n = hunks.length;
     const uri = doc.uri.toString();

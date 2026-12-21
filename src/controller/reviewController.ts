@@ -4,7 +4,17 @@ import * as vscode from 'vscode';
 import { Hunk } from '../model/hunks';
 import { RejectOutcome, ReviewFile, TextChange, UndoKind } from '../model/reviewFile';
 import { hashLines } from '../model/lines';
-import { BaselineRecord, EditEvent, keyForPath, normalizedHash, readReviewable, realPath, Store } from '../store/store';
+import {
+  BaselineRecord,
+  BashEvent,
+  BashTooManyEvent,
+  EditEvent,
+  keyForPath,
+  normalizedHash,
+  readReviewable,
+  realPath,
+  Store,
+} from '../store/store';
 import { log } from './log';
 
 /** A pre event without its post is assumed to be Claude's edit in flight for this long. */
@@ -20,6 +30,14 @@ const PERSIST_DEBOUNCE_MS = 300;
 /** Events for files outside this window's workspace are left for other windows, then cleaned up. */
 const FOREIGN_EVENT_MAX_AGE_MS = 10 * 60_000;
 const POLL_MS = 2000;
+/**
+ * A Bash window with no bash-post closes after this long. Claude Code's Bash
+ * tool runs a command for at most 10 minutes, and pressing Esc during a
+ * command sends no post hook at all.
+ */
+export const BASH_WINDOW_MS = 11 * 60_000;
+/** A bash-too-many warning older than this (for example, found at startup) is only logged. */
+const BASH_WARNING_MAX_AGE_MS = 2 * 60_000;
 
 /** Identifies a hunk across recomputes: CodeLens and inset buttons pass this back. */
 export interface HunkLocator {
@@ -36,8 +54,15 @@ export interface Tracked {
   readonly uri: vscode.Uri;
   readonly record: BaselineRecord;
   readonly model: ReviewFile;
-  /** The file does not exist on disk (and is not open). */
+  /** The file does not exist on disk. */
   missing: boolean;
+  /**
+   * The model follows the file on disk, but VS Code still holds a document
+   * for it with other text (its tab closed, or a deleted file still shown).
+   * The next change to that document resyncs from its whole text instead of
+   * applying the change, whose ranges are relative to text the model never had.
+   */
+  detached?: boolean;
   /** When a pre event without a post was seen. */
   pendingPreAt?: number;
   /** Timestamp of the latest post event handled, to ignore an older pre. */
@@ -61,12 +86,23 @@ export interface Tracked {
 
 export interface ControllerOptions {
   saveBeforeClaudeEdits: () => boolean;
+  /** A command of Claude's changed too many files for them to be added to the review. */
+  onBashTooMany?: (ev: BashTooManyEvent) => void;
+}
+
+/** A Bash or PowerShell command of Claude's that is running: from its bash-pre event to its bash-post. */
+export interface BashWindow {
+  toolUseId: string;
+  repoRoot: string;
+  /** When the hook wrote the bash-pre event (ms since the epoch). */
+  openedAt: number;
 }
 
 export class ReviewController implements vscode.Disposable {
   private readonly files = new Map<string, Tracked>();
   private readonly docKeys = new Map<string, string>();
   private readonly seenEvents = new Set<string>();
+  private readonly bashWindows = new Map<string, BashWindow>();
   private eventsDirStamp = '';
   private workspaceRoots: string[] = [];
   private readonly disposables: vscode.Disposable[] = [];
@@ -192,7 +228,11 @@ export class ReviewController implements vscode.Disposable {
   /** The file is in an editor tab, or has unsaved changes: VS Code's Undo can still reach it. */
   private isInEditor(t: Tracked): boolean {
     const doc = this.findDocument(t);
-    if (!doc) return false;
+    return !!doc && this.docInEditor(doc);
+  }
+
+  /** The document is in an editor tab or has unsaved changes. A closed tab leaves its document alive for a while. */
+  private docInEditor(doc: vscode.TextDocument): boolean {
     if (doc.isDirty) return true;
     const uri = doc.uri.toString();
     return vscode.window.tabGroups.all.some((g) =>
@@ -400,6 +440,7 @@ export class ReviewController implements vscode.Disposable {
       fs.writeFileSync(t.path, t.model.baselineText());
       t.missing = false;
       t.model.applyClaudeText(t.model.baselineText());
+      this.markDetached(t);
       this.afterChange(t);
     } catch (err) {
       log.error(`Could not restore ${t.path}`, err);
@@ -420,18 +461,22 @@ export class ReviewController implements vscode.Disposable {
   private track(key: string, rec: BaselineRecord): Tracked | undefined {
     const uri = vscode.Uri.file(rec.path);
     let missing = false;
-    const doc = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && this.docKey(d) === key);
+    const found = vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && this.docKey(d) === key);
+    // A document whose tab has closed can outlive its file and fall behind
+    // it: only one in an editor (or with unsaved changes) is the truth.
+    const doc = found && this.docInEditor(found) ? found : undefined;
     const r = readReviewable(rec.path);
     if (r.kind === 'skip' && !doc) {
       log.info(`Not reviewing ${rec.path}: ${r.reason}`);
       return undefined;
     }
-    if (r.kind === 'missing' && !doc) missing = true;
+    // Deleted on disk: reviewed as a deletion, even while VS Code still shows the old text.
+    if (r.kind === 'missing') missing = true;
     const disk = r.kind === 'text' ? r.content : '';
     // With unsaved edits, start from the disk content and then apply the
     // difference as the user's, so their own typing is not shown as Claude's.
     const dirtyDoc = doc?.isDirty && r.kind === 'text' ? doc : undefined;
-    const current = doc && !dirtyDoc ? doc.getText() : disk;
+    const current = doc && !dirtyDoc && !missing ? doc.getText() : disk;
     const model = new ReviewFile({ path: rec.path, existed: rec.existed, baseline: rec.content, current });
     const t: Tracked = {
       key,
@@ -448,12 +493,19 @@ export class ReviewController implements vscode.Disposable {
     this.trackedDuringFlush?.add(key);
     // Open diff tabs from an earlier review of this file show the same URI.
     this._onDidChangeBaseline.fire(t);
-    if (doc) this.adoptDocumentEol(t, doc);
+    if (doc && !missing) this.adoptDocumentEol(t, doc);
     if (dirtyDoc) {
       model.replaceCurrentAsUser(dirtyDoc.getText());
       model.refresh();
     }
+    this.markDetached(t);
     return t;
+  }
+
+  /** After the model was set from the disk: does a document VS Code holds now differ from it? */
+  private markDetached(t: Tracked): void {
+    const doc = this.findDocument(t);
+    t.detached = !!doc && doc.getText() !== t.model.currentText();
   }
 
   /** Match the baseline's line endings to the open document's (VS Code normalises mixed endings). */
@@ -489,6 +541,16 @@ export class ReviewController implements vscode.Disposable {
         log.warn(`Unreadable event ${name}`);
         continue;
       }
+      if (ev.kind !== 'file') {
+        // Left in place: another window on the same repository may need it.
+        // The age-based cleanup above deletes it.
+        try {
+          this.handleBashEvent(ev);
+        } catch (err) {
+          log.error(`Failed to handle event ${name}`, err);
+        }
+        continue;
+      }
       if (!this.isInWorkspace(ev.path)) continue;
       try {
         const t = this.handleEvent(ev);
@@ -504,10 +566,12 @@ export class ReviewController implements vscode.Disposable {
       for (const n of this.seenEvents) if (!present.has(n)) this.seenEvents.delete(n);
     }
     for (const t of touched) this.afterChange(t);
+    this.pruneBashWindows(now);
     // Expire pre events that never got their post (Claude's edit failed or the
     // user denied it), and drop resolved files whose document has closed.
     for (const t of [...this.files.values()]) {
       if (touched.has(t)) continue;
+      if (t.missing && this.recreatedOnDisk(t)) continue;
       const expired = t.pendingPreAt !== undefined && now - t.pendingPreAt >= PRE_EXPIRY_MS;
       if (expired) t.pendingPreAt = undefined;
       if (expired || (this.isResolved(t) && !this.isInEditor(t))) this.afterChange(t, { quiet: !expired });
@@ -526,6 +590,76 @@ export class ReviewController implements vscode.Disposable {
     } catch {
       return '';
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bash windows
+  //
+  // While Claude's command runs, it can change files that are open and under
+  // review. VS Code reloads them before the post hook has written their post
+  // events, so without this the reload would look like the user's change.
+
+  private handleBashEvent(ev: BashEvent): void {
+    if (!this.overlapsWorkspace(ev.repoRoot)) return;
+    const at = Store.eventTime(ev.name);
+    const openedAt = Number.isFinite(at) ? at : Date.now();
+    const age = Date.now() - openedAt;
+    switch (ev.kind) {
+      case 'bash-pre':
+        if (age >= BASH_WINDOW_MS) return;
+        this.bashWindows.set(ev.toolUseId, { toolUseId: ev.toolUseId, repoRoot: ev.repoRoot, openedAt });
+        log.info(`Claude is running a command in ${ev.repoRoot}`);
+        return;
+      case 'bash-post':
+        if (this.bashWindows.delete(ev.toolUseId)) log.info(`Claude's command finished in ${ev.repoRoot}`);
+        return;
+      case 'bash-too-many':
+        log.warn(`Claude's command changed ${ev.count} files in ${ev.repoRoot}; not added to the review: ${ev.command ?? '(unknown command)'}`);
+        if (age < BASH_WARNING_MAX_AGE_MS) this.options.onBashTooMany?.(ev);
+        return;
+    }
+  }
+
+  private pruneBashWindows(now = Date.now()): void {
+    for (const [id, w] of this.bashWindows) {
+      if (now - w.openedAt >= BASH_WINDOW_MS) {
+        this.bashWindows.delete(id);
+        log.warn(`Claude's command in ${w.repoRoot} sent no end event; stopped treating changes there as Claude's`);
+      }
+    }
+  }
+
+  /** Commands of Claude's running now in a repository that overlaps this window's workspace. */
+  openBashWindows(): BashWindow[] {
+    this.pruneBashWindows();
+    return [...this.bashWindows.values()];
+  }
+
+  /** Is one of Claude's commands running in a repository that contains `filePath`? */
+  private inBashWindow(filePath: string): boolean {
+    return this.openBashWindows().some((w) => isUnder(filePath, w.repoRoot));
+  }
+
+  /** A repository overlaps the workspace when either contains the other (a monorepo's root is above the folder). */
+  private overlapsWorkspace(repoRoot: string): boolean {
+    return this.workspaceRoots.some((root) => isUnder(root, repoRoot) || isUnder(repoRoot, root));
+  }
+
+  /**
+   * A file shown as deleted exists again (recreated by hand, or by another
+   * tool): track it as a normal file. Returns true if it did.
+   */
+  private recreatedOnDisk(t: Tracked): boolean {
+    const r = readReviewable(t.path);
+    if (r.kind !== 'text') return false;
+    log.info(`${this.displayPath(t)} exists again`);
+    t.missing = false;
+    // Not Claude's (its edits come with events): the user's, inside the deletion hunk.
+    t.model.replaceCurrentAsUser(r.content);
+    t.model.refresh();
+    this.markDetached(t);
+    this.afterChange(t);
+    return true;
   }
 
   private handleEvent(ev: EditEvent): Tracked | undefined {
@@ -587,7 +721,10 @@ export class ReviewController implements vscode.Disposable {
   }
 
   private syncAfterPost(t: Tracked, hash: string | null): void {
-    const doc = this.findDocument(t);
+    // Only a document in an editor follows the file (a closed tab's document
+    // can lag behind it), and not when Claude deleted the file (no hash).
+    const found = this.findDocument(t);
+    const doc = found && hash !== null && this.docInEditor(found) ? found : undefined;
     if (doc) {
       const text = doc.getText();
       if (hash && normalizedHash(text) === hash) {
@@ -616,6 +753,53 @@ export class ReviewController implements vscode.Disposable {
     } else {
       log.info(`Not reviewing ${t.path} after Claude's edit: ${r.reason}`);
     }
+    this.markDetached(t);
+  }
+
+  /**
+   * Is this change VS Code reloading the file (or a Revert), not a keystroke?
+   * Call before the change is applied to the model. A reload leaves the
+   * document equal to the file on disk; a keystroke does not, since it is not
+   * saved. A reload can also be stale (the file changed again before VS Code
+   * handled it): then the disk differs from the text before the change too,
+   * which typing in a clean document never causes. Line endings are ignored
+   * (VS Code may normalise them on load).
+   */
+  private looksLikeReload(t: Tracked, doc: vscode.TextDocument): boolean {
+    const r = readReviewable(t.path);
+    if (r.kind !== 'text') return false;
+    const disk = normalizedHash(r.content);
+    return disk === normalizedHash(doc.getText()) || disk !== normalizedHash(t.model.currentText());
+  }
+
+  /**
+   * The model followed the disk while VS Code held a document with other
+   * text, and that document changed. Take its whole text: Claude's if this is
+   * a reload Claude could have caused, the user's otherwise.
+   */
+  private resyncFromDocument(t: Tracked, doc: vscode.TextDocument): void {
+    t.detached = false;
+    const text = doc.getText();
+    const r = readReviewable(t.path);
+    if (r.kind === 'missing' && !doc.isDirty) {
+      // Still deleted: VS Code shows the old text of a deleted file.
+      this.markDetached(t);
+      this.afterChange(t);
+      return;
+    }
+    t.missing = false;
+    this.adoptDocumentEol(t, doc);
+    if (text !== t.model.currentText()) {
+      const onDisk = r.kind === 'text' && normalizedHash(r.content) === normalizedHash(text);
+      const claudes = this.claudeEditPending(t) || this.matchesClaude(t, text) || this.inBashWindow(t.path);
+      if (!doc.isDirty && onDisk && claudes) {
+        t.model.applyClaudeText(text);
+      } else {
+        t.model.replaceCurrentAsUser(text);
+        t.model.refresh();
+      }
+    }
+    this.afterChange(t);
   }
 
   /** Does `text` match the file content after one of Claude's recent edits? */
@@ -654,12 +838,17 @@ export class ReviewController implements vscode.Disposable {
     const doc = e.document;
     const t = this.getForDocument(doc);
     if (!t) return;
-    t.missing = false;
-    if (justTracked.has(t.key)) {
+    if (justTracked.has(t.key) && !t.detached) {
       // The model was just built from the document, which already includes this change.
+      t.missing = false;
       this.afterChange(t);
       return;
     }
+    if (t.detached) {
+      this.resyncFromDocument(t, doc);
+      return;
+    }
+    t.missing = false;
     const changes: TextChange[] = e.contentChanges.map((c) => ({
       start: { line: c.range.start.line, col: c.range.start.character },
       end: { line: c.range.end.line, col: c.range.end.character },
@@ -688,10 +877,19 @@ export class ReviewController implements vscode.Disposable {
       return;
     }
     // Claude only writes to disk, so its change reaches an open document as a
-    // reload (or a Revert), after which the document has no unsaved changes.
-    // Typing always leaves it dirty, so the user's own edits never count as
-    // Claude's, even when they happen to recreate Claude's text.
-    if (!doc.isDirty && (this.claudeEditPending(t) || this.matchesClaude(t, doc.getText()))) {
+    // reload (or a Revert), after which the document has no unsaved changes
+    // and equals the file on disk. Typing leaves it dirty, except that the
+    // change event for the first edit of a clean document still says not
+    // dirty (VS Code 1.151 sends the dirty state in a second, empty event).
+    // That edit is not on disk, though, so the user's own edits never count
+    // as Claude's, even when they happen to recreate Claude's text. While one
+    // of Claude's commands runs in the file's repository, a reload is
+    // Claude's: the command's post events come only after it ends.
+    if (
+      !doc.isDirty &&
+      (this.claudeEditPending(t) || this.matchesClaude(t, doc.getText()) || this.inBashWindow(t.path)) &&
+      this.looksLikeReload(t, doc)
+    ) {
       this.adoptDocumentEol(t, doc);
       t.model.applyClaudeText(doc.getText());
       this.afterChange(t);
@@ -711,6 +909,7 @@ export class ReviewController implements vscode.Disposable {
       clearTimeout(t.closeTimer);
       t.closeTimer = undefined;
     }
+    t.detached = false;
     this.adoptDocumentEol(t, doc);
     const text = doc.getText();
     if (text !== t.model.currentText()) {
@@ -739,6 +938,7 @@ export class ReviewController implements vscode.Disposable {
     t.closeTimer = setTimeout(() => {
       t.closeTimer = undefined;
       if (this.files.get(t.key) !== t || this.findDocument(t)) return;
+      t.detached = false;
       // If unsaved changes were discarded, the file on disk is now the truth.
       const r = readReviewable(t.path);
       if (r.kind === 'text' && r.content !== t.model.currentText()) {

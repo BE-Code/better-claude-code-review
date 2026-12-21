@@ -1,6 +1,6 @@
 # Claude Edit Review (development)
 
-A VS Code extension that shows every edit Claude Code makes as inline changes. You keep or undo them per change or per file, without Git. It is installed by hand from a `.vsix` and uses VS Code proposed APIs, enabled through `argv.json`. It is not published to the Marketplace.
+A VS Code extension that shows every edit Claude Code makes as inline changes, including files its terminal commands change in a Git repository. You keep or undo them per change or per file, without Git. It is installed by hand from a `.vsix` and uses VS Code proposed APIs, enabled through `argv.json`. It is not published to the Marketplace.
 
 User-facing install and usage notes are in [scripts/RELEASE_README.md](scripts/RELEASE_README.md), which ships next to the `.vsix`.
 
@@ -8,7 +8,7 @@ User-facing install and usage notes are in [scripts/RELEASE_README.md](scripts/R
 
 ## How it works
 
-There is no daemon. Claude Code runs `hook.js` before and after each Edit or Write. The hook snapshots the file the first time Claude touches it and writes small event files into `~/.claude-review/store/`. The extension watches that folder, and polls it every 2 seconds as a backup.
+There is no daemon. Claude Code runs `hook.js` before and after each Edit, Write and Bash call. For an edit, the hook snapshots the file the first time Claude touches it and writes small event files into `~/.claude-review/store/`. The extension watches that folder, and polls it every 2 seconds as a backup.
 
 ```
 Claude Code ──PreToolUse──▶ hook.js pre ──▶ store/baselines/<key>.json (first edit only)
@@ -18,6 +18,42 @@ Claude Code ──PreToolUse──▶ hook.js pre ──▶ store/baselines/<key
 
 VS Code extension: reads events, recomputes hunks (baseline vs current), draws them, applies Keep/Undo.
 ```
+
+### Terminal commands (Bash)
+
+For a Bash (or PowerShell) call the hook snapshots the whole Git working tree before and after the command, and compares the two to find the files the command changed:
+
+```
+Claude Code ──PreToolUse──▶ hook.js pre ──▶ git add -A; git write-tree   (private index and objects in store/bash/<id>/)
+            │                               store/events/<ts>-<id>-bash-pre.json   (opens a "Bash window")
+            ├─ runs the command
+            └─PostToolUse or ─▶ hook.js post ─▶ git add -A; git write-tree; git diff-tree before after
+              PostToolUseFailure              for each changed file: baselines/<key>.json (content before, unless one exists)
+                                                                     events/<ts>-<key>-post.json (as for an edit)
+                                              events/<ts>-<id>-bash-post.json   (closes the window); delete store/bash/<id>/
+```
+
+Git runs with `GIT_INDEX_FILE` and `GIT_OBJECT_DIRECTORY` pointing into `store/bash/<id>/` (the user's index is copied there with its modification time kept) and the repository's object folder as an alternate, so nothing in the user's repository is written. `hook/hook.js` explains each step. `<id>` is the `tool_use_id`. It only works when Claude's working folder is inside a Git repository; elsewhere Bash calls are skipped and logged.
+
+> Changes Claude makes through terminal commands (for example `sed`, formatters or scripts) are only captured when the project folder is a Git repository, and only for files not ignored by `.gitignore`. In other folders those changes are missed, but edits made with Claude's file editing tools are still reviewed. Capturing never changes your repository: not your staging area, stash, branches or files. Snapshots are kept in `~/.claude-review` and deleted after each command. To turn this off, or to change how many files one command may change before they are left out of the review, use the settings **Claude Review: Capture Bash Edits** and **Claude Review: Max Bash Files**.
+
+Known limits:
+
+- Only works when Claude's working folder is inside a Git repository, and only for files not ignored by `.gitignore`.
+- Changes inside submodules, and symlinks, are not captured.
+- Files with a Git filter attribute (Git LFS, nbstripout, git-crypt and similar) are not captured. Git still runs their clean filters during snapshots, and Git LFS then copies a changed LFS file into `.git/lfs/objects`.
+- Changes that only touch line endings are not seen when Git converts line endings (`core.autocrlf` or `text` attributes).
+- Changes outside the repository the command started in are not captured.
+- Commands run in the background (`run_in_background`) are not captured. A command that times out is captured up to its timeout (Claude Code moves it to the background).
+- Anything else that writes files while the command runs, such as the user saving a file or format on save, is counted as Claude's change. The user can Keep it.
+- A file a command stops ignoring (it changed `.gitignore`, or checked out another branch) is not captured: its inode time (ctime) is older than the command, so the hook knows it was not created. If the command also changes it, it shows up as new, and Undo would delete it after asking.
+- Files marked `skip-worktree` or `assume-unchanged` in the user's index are not captured (the private index keeps those bits).
+- `git` must be on the `PATH` Claude Code runs hooks with. If it is missing, the hook logs `git not found on PATH`.
+- Git keeps the content under `.git` byte for byte, but it may refresh the modification time of an existing object it would otherwise write again (and of `sharedindex.*` with a split index). That can delay pruning of unreachable objects and wake tools that watch `.git`.
+- A call that never gets its post hook (Esc, or a denied permission) leaves `store/bash/<id>/` for 24 hours, with a private copy of every untracked, non-ignored file whose content Git did not have yet.
+- An untracked file that is not ignored, and whose content Git does not have yet, is copied into the private object folder on every Bash call (then deleted). A large one makes every snapshot slow; a Git command that takes over 10 seconds means that call is not captured.
+
+The extension copies two settings, `claudeReview.captureBashEdits` and `claudeReview.maxBashFiles`, to `~/.claude-review/config.json`, which the hook reads on every Bash call. Bash events are not deleted after handling, because another window on the same repository may need them; the age-based cleanup removes them. A window acts on a Bash event when the repository and one of its workspace folders overlap (either contains the other).
 
 | Path | What it is |
 | --- | --- |
@@ -32,10 +68,11 @@ VS Code extension: reads events, recomputes hunks (baseline vs current), draws t
 
 ### Whose change is it?
 
-Claude only writes to disk, so its edits reach an open document as a reload (or a Revert), after which the document has no unsaved changes. Typing always leaves the document dirty. So a document change is treated as **Claude's** (it changes only the current text, so it shows up for review) when the document is not dirty after the change and:
+Claude only writes to disk, so its edits reach an open document as a reload (or a Revert), after which the document has no unsaved changes and equals the file on disk. Typing leaves the document dirty, but VS Code 1.151 reports the first edit of a clean document as not dirty in its change event (the dirty state follows in a second, empty event). That edit is not on disk, though, and the disk still equals the text before it. So a document change is treated as **Claude's** (it changes only the current text, so it shows up for review) when, after the change, the document is not dirty, the change looks like a reload (the document now equals the file on disk, or the disk differs from the text before the change, for a reload VS Code handled late; line endings ignored), and:
 
 - a pre event for the file has no post yet (expires after 60 s), or
-- the document text matches the file content after one of Claude's recent edits. Each post event carries `contentHashNormalized`, a SHA-256 of the content with every line ending as `\n` (VS Code normalises mixed line endings on load). The last 50 per file are remembered.
+- the document text matches the file content after one of Claude's recent edits. Each post event carries `contentHashNormalized`, a SHA-256 of the content with every line ending as `\n` (VS Code normalises mixed line endings on load). The last 50 per file are remembered, or
+- one of Claude's terminal commands is running in a Git repository that contains the file (a "Bash window", from `bash-pre` to `bash-post`, at most 11 minutes). The command's post events come only after it ends, and VS Code reloads the file before that.
 
 Before deciding, the extension looks at the events folder synchronously if it changed, because VS Code can reload a file before the watcher reports the hook's event.
 
@@ -56,21 +93,53 @@ A file whose review is finished stays tracked, with its baseline, while it is in
 - An empty file Claude creates has no hunks. It stays in the review list (shown as "new empty file") until Keep All, or Undo All, which deletes it.
 - `uninstall.js --yes` keeps `~/.claude-review/` if it holds pending reviews.
 
+Bash capture (v2):
+
+- **Checked with Claude Code 2.1.353 on 2026-12-21** (a hook that logs its input, `claude -p --settings` in a scratch Git repository, `CLAUDE_REVIEW_HOME` in a temp folder; Esc was sent as the SDK's `interrupt` control request, which is what the Esc key does):
+  1. `tool_use_id` is the same in the PreToolUse and the PostToolUse or PostToolUseFailure input of one Bash call.
+  2. A command that exits non-zero fires **PostToolUseFailure** (`error: "Exit code 3"`, `is_interrupt: false`), not PostToolUse. A command that hits its `timeout` is **not** killed: Claude Code moves it to the background and fires **PostToolUse** at the timeout, with `tool_response.backgroundTaskId`. The command keeps running and may keep writing. The post hook captures what changed until then and logs that later changes are missed. Esc during a command fires neither event and kills the command. A Bash call that is denied permission fires PreToolUse (it runs before the permission check) and nothing after it.
+  3. With `run_in_background: true`, PostToolUse fires at launch (40 ms after PreToolUse, with `backgroundTaskId`), long before the command ends. The pre hook skips these calls.
+  4. `cwd` follows an earlier `cd`, in the next call's PreToolUse and already in the PostToolUse of the call that ran `cd`. A `cd` outside the project is reset, and `cwd` stays the project folder. The post hook uses the repository recorded at pre time, so this does not matter to it.
+- After Esc, or a denied Bash call, the extension's Bash window stays open until its 11 minute timeout (and the hook's `store/bash/<id>/` folder until the next Bash call 24 hours later). Meanwhile a reload of a file under review in that repository (for example after your own `git checkout`) shows up as Claude's change instead of being folded into the baseline. Claude Code 2.1.335 added an `Interrupt` hook event (Esc, and a denial that ends the turn); a hook entry for it could close the window early. Not done: it is outside the build plan.
+- Classification also requires the change to look like a reload (see "Whose change is it?"), because the plan's assumption that typing makes the document dirty does not hold for the first keystroke. This fixes a v1 bug too: the first keystroke in a clean file while Claude's Edit was pending counted as Claude's.
+- `maxFiles` is read from `config.json` at pre time and kept in `state.json`, so a call uses the settings it started with.
+- The hook also passes `-c core.fsmonitor=false -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=<a folder that does not exist> -c gc.auto=0 -c maintenance.auto=false` to Git: no fsmonitor daemon or data, never a shared index file written into `.git`, no snapshot refused over line endings, and none of the user's Git hooks (`post-index-change` runs on every index write, even to a private index).
+- Git is started in the review home with `-C <repository>`, never with the repository as its working folder: on Windows a bare `git` is looked up in the working folder before `PATH`, so a `git.exe` inside a repository would run.
+- `git add -A --ignore-errors`: a file Git cannot read (no permission, a nested repository with no commit) keeps its old entry instead of failing the whole snapshot. `git add` then exits 1, which the hook accepts.
+- The post hook skips a changed path whose real path is not where the repository says (a folder replaced by a symlink), and anything inside the review home when that is inside the repository (also left out of `git add`).
+- An added path (`A`) whose ctime is older than the start of the pre hook existed before the command and was ignored then; it is skipped instead of being recorded as a file Claude created.
+- Before content comes from `git cat-file --filters`, and the plain blob is read only when the filtered content has CRLF line endings. When the two differ, the form whose line endings match the file after the command is used.
+- The plan's same-second test (`echo aaaa > f; git add f`, pre, `echo bbbb > f`, post) also passes without keeping the index copy's modification time: everything happens in one second, so Git re-checks the entry anyway. A second test covers the case the kept time does protect: a same-size change made in the second the user's index was written, with the pre hook a second later. It fails without the fix.
+- Documents VS Code keeps after their tab closes can fall behind the file on disk, so only a document in an editor (or with unsaved changes) is trusted as the file's text. Otherwise the model follows the disk and is marked `detached` while the old document's text differs; the next change to that document resyncs from its whole text. v1 trusted such documents, so a post event handled before their reload could drop a changed file unreviewed.
+- A file a command deletes is shown as deleted even while its tab is open (VS Code keeps showing the old text, without highlights). A file shown as deleted that appears on disk again is picked up on the next 2-second poll (or when its old document reloads) and compared with its baseline, as the user's change.
+- A reload can be stale: the file changed again before VS Code handled it. A change to a clean document therefore also counts as a reload when the disk differs from the model's text before the change, which typing never causes.
+- A `bash-too-many` warning older than 2 minutes (for example, found when a window starts) is only logged. **Show Command** on the warning shows the command in a dialog.
+- PowerShell is matched and handled like Bash, but was not tested (no Windows machine).
+
 ## Develop
 
 ```sh
 npm install
 npm run build        # bundle to dist/
-npm test             # unit tests: model, hook, installer JSON editing
+npm test             # unit tests: model, hook, installer JSON editing, F5 setup
 npm run typecheck
 node test/integration/run.mjs            # integration tests in VS Code, with and without proposed APIs
 node test/integration/run.mjs stable     # one mode only
+CR_ONLY="Bash:" node test/integration/run.mjs proposed   # only tests whose name contains the text
 npm run package      # typecheck, test, bundle, then release/ with the .vsix, installer, hook and README
 ```
 
-Press F5 and choose **Run Extension**. `.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks.
+To try it with F5, first copy `.env.example` to `.env` (not committed) and set `CLAUDE_REVIEW_TEST_FOLDER` to a folder outside this repository, for Claude Code to work in. Then press F5 and choose **Run Extension**. Before each launch, `npm run dev:setup` ([scripts/dev-setup.mjs](scripts/dev-setup.mjs)) runs, then the build:
 
-The integration tests launch the installed VS Code (or `VSCODE_PATH`) with a throwaway profile, workspace and store (`CLAUDE_REVIEW_HOME`). They simulate Claude by calling the real hook around disk writes, then drive the extension's commands and VS Code's Undo.
+- With no test folder set, it fails, and VS Code reports the failed task instead of launching (unless you choose **Debug Anyway**).
+- It creates the folder if it does not exist, and runs `git init` there if it is not in a Git repository (terminal command capture needs one).
+- It writes the current hook entries, pointing at `hook/hook.js` in this repository, to the folder's `.claude/settings.local.json`. Only the `hooks` key is replaced; other settings stay. `~/.claude/settings.json` is not touched.
+
+In the window that opens, open the test folder and start a new Claude Code session there. A session started before the hooks changed may not use them.
+
+`.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks. Under F5 the extension and the hook share the real store, `~/.claude-review/`.
+
+The integration tests launch the installed VS Code (or `VSCODE_PATH`) with a throwaway profile, workspace and store (`CLAUDE_REVIEW_HOME`). They simulate Claude by calling the real hook around disk writes, then drive the extension's commands and VS Code's Undo. The Bash tests make a Git repository in `workspace/repo/` and run the real hook's Bash path around their writes. The extension's log is in the profile, under `user/logs/*/window1/exthost/be-code.claude-review/`.
 
 A Marketplace build would remove `enabledApiProposals` from `package.json` and the `src/proposed/` folder. The fallbacks then take over.
 

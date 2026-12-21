@@ -25,6 +25,7 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
+    "dev:setup": "node scripts/dev-setup.mjs",
     "typecheck": "tsc -p . --noEmit",
     "test": "vitest run",
     "dts": "cd src/proposed/types && npx @vscode/dts dev",
@@ -413,6 +414,19 @@
     "configuration": {
       "title": "Claude Review",
       "properties": {
+        "claudeReview.captureBashEdits": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Capture files changed by Claude's terminal commands (for example `sed`, formatters or scripts), so they show up for review. Only works when the project folder is in a Git repository, and only for files not ignored by `.gitignore`. Your repository is never changed. Applies to Claude Code in every project on this computer."
+        },
+        "claudeReview.maxBashFiles": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 1,
+          "scope": "application",
+          "markdownDescription": "When one of Claude's terminal commands changes more files than this, its changes are not added to the review and you get a warning. Files already under review are still updated. Needs `#claudeReview.captureBashEdits#`."
+        },
         "claudeReview.saveBeforeClaudeEdits": {
           "type": "boolean",
           "default": false,

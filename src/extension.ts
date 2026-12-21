@@ -1,10 +1,12 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { initLog, log } from './controller/log';
 import { ReviewController } from './controller/reviewController';
 import { Capabilities, probeCapabilities } from './proposed/capabilities';
 import { InsetReviewRenderer } from './proposed/insetRenderer';
 import { registerQuickDiff } from './proposed/quickDiff';
-import { Store } from './store/store';
+import { BashTooManyEvent, HookConfig, Store } from './store/store';
 import { BASELINE_SCHEME, BaselineContentProvider, baselineUri } from './ui/baselineProvider';
 import { ReviewCodeLensProvider } from './ui/codeLens';
 import { registerCommands } from './ui/commands';
@@ -21,6 +23,9 @@ export interface ClaudeReviewTestApi {
   caps: Capabilities;
   /** Set when changes are drawn as insets (toolbar and removed lines) instead of CodeLens. */
   insets?: InsetReviewRenderer;
+  tree: ReviewTreeProvider;
+  /** Warnings shown about Claude's commands, most recent last. */
+  bashWarnings: string[];
 }
 
 export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi {
@@ -31,10 +36,27 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
 
   const config = () => vscode.workspace.getConfiguration('claudeReview');
   const store = new Store();
+  const bashWarnings: string[] = [];
   const controller = new ReviewController(store, {
     saveBeforeClaudeEdits: () => config().get<boolean>('saveBeforeClaudeEdits', false),
+    onBashTooMany: (ev) => {
+      const message = bashTooManyMessage(ev);
+      bashWarnings.push(message);
+      if (bashWarnings.length > 20) bashWarnings.shift();
+      void showBashTooMany(message, ev);
+    },
   });
   context.subscriptions.push(controller);
+
+  // The hook cannot read VS Code settings, so copy the Bash ones to its config file.
+  const writeHookConfig = () => {
+    try {
+      if (store.writeConfig(hookConfig(config()))) log.info(`Wrote ${store.configFile}`);
+    } catch (err) {
+      log.error(`Could not write ${store.configFile}`, err);
+    }
+  };
+  writeHookConfig();
 
   // Baseline documents for Open Diff and quick diff.
   const baselines = new BaselineContentProvider(controller);
@@ -107,6 +129,9 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   context.subscriptions.push(
     { dispose: () => quickDiff?.dispose() },
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('claudeReview.captureBashEdits') || e.affectsConfiguration('claudeReview.maxBashFiles')) {
+        writeHookConfig();
+      }
       if (e.affectsConfiguration('claudeReview.useQuickDiff')) updateQuickDiff();
       // Inset heights are in pixels, worked out from the editor font.
       if (['editor.fontSize', 'editor.lineHeight', 'editor.tabSize'].some((k) => e.affectsConfiguration(k))) {
@@ -142,7 +167,28 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   decorations.renderAll();
 
   if (!caps.proposed) void warnProposedOnce(context);
-  return { controller, caps, insets };
+  return { controller, caps, insets, tree, bashWarnings };
+}
+
+/** The Bash settings for the hook, from VS Code's. */
+function hookConfig(c: vscode.WorkspaceConfiguration): HookConfig {
+  const enabled = c.get<boolean>('captureBashEdits', true) !== false;
+  const raw = Math.floor(Number(c.get<number>('maxBashFiles', 100)));
+  return { bash: { enabled, maxFiles: Number.isFinite(raw) && raw >= 1 ? raw : 100 } };
+}
+
+function bashTooManyMessage(ev: BashTooManyEvent): string {
+  return `Claude's command changed ${ev.count} files. They were not added to the review.`;
+}
+
+async function showBashTooMany(message: string, ev: BashTooManyEvent): Promise<void> {
+  const choice = await vscode.window.showWarningMessage(message, 'Show Command');
+  if (choice === 'Show Command') {
+    await vscode.window.showInformationMessage("Claude's command", {
+      modal: true,
+      detail: `${ev.command ?? '(unknown)'}\n\nIn ${ev.repoRoot}. Files that were already under review were updated. The limit is the setting Claude Review: Max Bash Files.`,
+    });
+  }
 }
 
 export function deactivate(): void {
@@ -185,6 +231,7 @@ function diagnosticsText(
     `  quickDiffProvider: ${caps.quickDiff} (setting: ${vscode.workspace.getConfiguration('claudeReview').get('useQuickDiff')})`,
     `Store: ${controller.store.root}`,
     `Workspace roots: ${controller.workspaceRootCount}`,
+    ...bashDiagnostics(controller),
     `Tracked files in this window: ${tracked.length} (${pending.length} with changes to review)`,
     ...tracked.map((t) => {
       const n = t.model.hunks.length;
@@ -193,4 +240,56 @@ function diagnosticsText(
     }),
   ];
   return lines.join('\n');
+}
+
+/** Bash capture: settings, whether each workspace root is in a Git repository, open Bash windows, recent snapshot timings. */
+function bashDiagnostics(controller: ReviewController): string[] {
+  const c = hookConfig(vscode.workspace.getConfiguration('claudeReview')).bash;
+  const lines = [`Capture Claude's terminal commands: ${c.enabled} (at most ${c.maxFiles} files per command)`];
+  for (const f of vscode.workspace.workspaceFolders ?? []) {
+    if (f.uri.scheme !== 'file') continue;
+    let repo: string;
+    try {
+      const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+        cwd: f.uri.fsPath,
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      }).trim();
+      repo = `in the Git repository ${top}`;
+    } catch {
+      repo = 'not in a Git repository: changes from Claude\'s terminal commands are not captured';
+    }
+    lines.push(`  ${f.name}: ${repo}`);
+  }
+  const windows = controller.openBashWindows();
+  lines.push(`Claude commands running now: ${windows.length}`);
+  for (const w of windows) lines.push(`  ${w.toolUseId} in ${w.repoRoot}, for ${Math.round((Date.now() - w.openedAt) / 1000)} s`);
+  const timings = recentSnapshotLines(controller.store.hookLog, 6);
+  lines.push(`Recent command snapshots (from ${controller.store.hookLog}): ${timings.length ? '' : 'none'}`);
+  for (const l of timings) lines.push(`  ${l}`);
+  return lines;
+}
+
+/** The last `n` Bash lines of the hook log, read from its last 64 KB. */
+function recentSnapshotLines(file: string, n: number): string[] {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 64 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      return buf
+        .toString('utf8')
+        .split('\n')
+        .filter((l) => / bash \S+ (pre|post): /.test(l))
+        .slice(-n);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
 }

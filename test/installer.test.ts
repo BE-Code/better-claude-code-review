@@ -74,15 +74,18 @@ describe('Claude settings editing', () => {
     expect(v.model).toBe('opus');
     expect(v.hooks.PreToolUse).toHaveLength(2);
     expect(v.hooks.PreToolUse[0].matcher).toBe('Bash');
-    expect(v.hooks.PreToolUse[1]).toEqual({ matcher: 'Edit|MultiEdit|Write', hooks: [{ type: 'command', command: cmds.pre }] });
-    expect(v.hooks.PostToolUse).toEqual([{ matcher: 'Edit|MultiEdit|Write', hooks: [{ type: 'command', command: cmds.post }] }]);
+    expect(v.hooks.PreToolUse[1]).toEqual({ matcher: 'Edit|MultiEdit|Write|Bash|PowerShell', hooks: [{ type: 'command', command: cmds.pre }] });
+    expect(v.hooks.PostToolUse).toEqual([{ matcher: 'Edit|MultiEdit|Write|Bash|PowerShell', hooks: [{ type: 'command', command: cmds.post }] }]);
+    // A failed shell command goes to PostToolUseFailure; the hook runs as "post".
+    expect(v.hooks.PostToolUseFailure).toEqual([{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: cmds.post }] }]);
     const b = lib.addHooks(a.text, cmds);
     expect(b.changed).toBe(false);
+    expect(b.text).toBe(a.text);
   });
 
   it('works on a missing settings file', () => {
     const a = lib.addHooks('', cmds);
-    expect(Object.keys(parse(a.text).hooks)).toEqual(['PreToolUse', 'PostToolUse']);
+    expect(Object.keys(parse(a.text).hooks)).toEqual(['PreToolUse', 'PostToolUse', 'PostToolUseFailure']);
   });
 
   it('removes only our hooks', () => {
@@ -92,6 +95,7 @@ describe('Claude settings editing', () => {
     const v = parse(r.text);
     expect(v.hooks.PreToolUse).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo hi' }] }]);
     expect(v.hooks.PostToolUse).toBeUndefined();
+    expect(v.hooks.PostToolUseFailure).toBeUndefined();
     expect(r.text).toContain('// my own hooks');
     // A group shared with someone else's hook keeps theirs.
     const shared = JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'fmt' }, { type: 'command', command: cmds.post }] }] } });
@@ -130,6 +134,7 @@ describe('review findings: JSON editing safety', () => {
   "hooks": {
     "PreToolUse": [{ "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command", "command": ${JSON.stringify(cmds.pre)} }] }],
     "PostToolUse": [{ "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command", "command": ${JSON.stringify(cmds.post)} }] }],
+    "PostToolUseFailure": [{ "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "command": ${JSON.stringify(cmds.post)} }] }],
   },
 }
 `;
@@ -186,6 +191,38 @@ describe('review findings: JSON editing safety', () => {
     expect(v.hooks.PreToolUse).toHaveLength(1);
     expect(v.hooks.PreToolUse[0].hooks[0].command).toBe(cmds.pre);
     expect(v.hooks.PostToolUse[0].hooks[0].command).toBe(cmds.post);
+    expect(v.hooks.PostToolUseFailure[0].hooks[0].command).toBe(cmds.post);
+  });
+
+  it('Bash capture: installs into settings with other hooks on all three events, twice, then uninstalls', () => {
+    const mine = (cmd: string) => ({ matcher: 'Bash', hooks: [{ type: 'command', command: cmd }] });
+    const text = `{
+  // keep me
+  "hooks": {
+    "PreToolUse": [${JSON.stringify(mine('guard'))}],
+    "PostToolUse": [${JSON.stringify(mine('log-post'))}],
+    "PostToolUseFailure": [
+      // on failure
+      ${JSON.stringify(mine('notify'))}
+    ],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "done" }] }]
+  }
+}
+`;
+    const once = lib.addHooks(text, ours);
+    expect(once.changed).toBe(true);
+    const v = parse(once.text);
+    expect(v.hooks.PreToolUse.map((g: { matcher: string }) => g.matcher)).toEqual(['Bash', lib.HOOK_MATCHER]);
+    expect(v.hooks.PostToolUse.map((g: { matcher: string }) => g.matcher)).toEqual(['Bash', lib.HOOK_MATCHER]);
+    expect(v.hooks.PostToolUseFailure).toEqual([mine('notify'), { matcher: lib.FAILURE_MATCHER, hooks: [{ type: 'command', command: cmds.post }] }]);
+    const twice = lib.addHooks(once.text, ours);
+    expect(twice.changed).toBe(false);
+    expect(twice.text).toBe(once.text);
+    const removed = lib.removeHooks(twice.text);
+    expect(removed.changed).toBe(true);
+    expect(parse(removed.text)).toEqual(parse(text));
+    expect(removed.text).toContain('// keep me');
+    expect(removed.text).toContain('// on failure');
   });
 
   it('accepts and keeps a UTF-8 byte order mark', () => {
@@ -207,7 +244,7 @@ describe('review findings: JSON editing safety', () => {
     const other = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo hi' }] };
     for (const trailing of [false, true]) {
       for (const comment of [false, true]) {
-        for (const shape of ['none', 'emptyHooks', 'emptyArrays', 'otherPre', 'otherBoth', 'extraKeyAfter']) {
+        for (const shape of ['none', 'emptyHooks', 'emptyArrays', 'otherPre', 'otherBoth', 'otherFailure', 'extraKeyAfter']) {
           const c = (s: string) => (comment ? `// note\n${s}` : s);
           const t = trailing ? ',' : '';
           let hooks = '';
@@ -215,6 +252,7 @@ describe('review findings: JSON editing safety', () => {
           if (shape === 'emptyArrays') hooks = `"hooks": { "PreToolUse": []${t} "PostToolUse": []${t} }${t}`.replace(/\[\],(?= ")/, '[],').replace(/\[\] "/, '[], "');
           if (shape === 'otherPre') hooks = `"hooks": { ${c(`"PreToolUse": [${JSON.stringify(other)}${t}]`)}${t} }${t}`;
           if (shape === 'otherBoth') hooks = `"hooks": { "PreToolUse": [${JSON.stringify(other)}], ${c(`"PostToolUse": [${JSON.stringify(other)}${t}]`)}${t} }${t}`;
+          if (shape === 'otherFailure') hooks = `"hooks": { ${c(`"PostToolUseFailure": [${JSON.stringify(other)}${t}]`)}${t} }${t}`;
           if (shape === 'extraKeyAfter') hooks = `"hooks": { "PreToolUse": [${JSON.stringify(other)}] }, "after": 1${t}`;
           layouts.push(`{\n  ${c('"model": "opus"')}${hooks ? ',\n  ' + hooks : t}\n}\n`);
         }

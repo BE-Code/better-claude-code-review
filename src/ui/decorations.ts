@@ -35,7 +35,8 @@ export class ReviewDecorations implements vscode.Disposable {
 
   renderEditor(editor: vscode.TextEditor): void {
     const t = this.controller.getForDocument(editor.document);
-    if (!t || t.model.isResolved()) {
+    // A detached model (for example a deleted file VS Code still shows) does not match the editor's text.
+    if (!t || t.model.isResolved() || t.detached) {
       editor.setDecorations(this.added, []);
       this.deleted.clear(editor);
       return;

@@ -87,6 +87,13 @@ describe('package.json', () => {
     ]);
   });
 
+  it('makes the Bash capture settings application-wide, since one hook serves every project', () => {
+    const props = (manifest as unknown as { contributes: { configuration: { properties: Record<string, { scope?: string; default?: unknown }> } } })
+      .contributes.configuration.properties;
+    expect(props['claudeReview.captureBashEdits']).toMatchObject({ scope: 'application', default: true });
+    expect(props['claudeReview.maxBashFiles']).toMatchObject({ scope: 'application', default: 100, minimum: 1 });
+  });
+
   it('hides the toolbar copies from the Command Palette', () => {
     const palette = manifest.contributes.menus.commandPalette;
     for (const id of TOOLBAR_COPIES) {

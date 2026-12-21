@@ -3,12 +3,15 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { keyForPath, normalizedHash, realPath, sha256, Store } from '../src/store/store';
+import { EditEvent, keyForPath, normalizedHash, realPath, sha256, Store } from '../src/store/store';
 
 const HOOK = path.resolve(__dirname, '../hook/hook.js');
 
 let home: string;
 let work: string;
+
+/** A file event (these tests make no Bash events). */
+const fileEvent = (store: Store, name: string) => store.readEvent(name) as EditEvent;
 
 function runHook(phase: string, input: unknown) {
   const res = spawnSync(process.execPath, [HOOK, phase], {
@@ -52,10 +55,25 @@ describe('hook.js', () => {
     expect(rec).toMatchObject({ existed: true, content: 'one\n', sessionId: 's1', path: realPath(file) });
 
     const names = store.listEventNames();
-    expect(names.map((n) => store.readEvent(n)!.phase)).toEqual(['pre', 'post', 'pre', 'post']);
-    const lastPost = store.readEvent(names[3])!;
+    expect(names.map((n) => fileEvent(store, n).phase)).toEqual(['pre', 'post', 'pre', 'post']);
+    const lastPost = fileEvent(store, names[3]);
     expect(lastPost.contentHash).toBe(sha256('three\n'));
     expect(lastPost.path).toBe(realPath(file));
+  });
+
+  it('handles MultiEdit like Edit', () => {
+    const file = path.join(work, 'm.txt');
+    fs.writeFileSync(file, 'one\n');
+    const input = { session_id: 's1', cwd: work, tool_name: 'MultiEdit', tool_input: { file_path: file } };
+    runHook('pre', input);
+    fs.writeFileSync(file, 'two\n');
+    runHook('post', input);
+    const store = new Store(home);
+    expect(store.readBaseline(keyForPath(realPath(file)))).toMatchObject({ existed: true, content: 'one\n' });
+    expect(store.listEventNames().map((n) => fileEvent(store, n))).toMatchObject([
+      { phase: 'pre', tool: 'MultiEdit' },
+      { phase: 'post', tool: 'MultiEdit', contentHash: sha256('two\n') },
+    ]);
   });
 
   it('records a new file as existed: false and resolves relative paths against cwd', () => {
@@ -89,7 +107,7 @@ describe('hook.js', () => {
     runHook('post', { cwd: work, tool_input: { file_path: file } });
     const store = new Store(home);
     expect(store.readBaseline(keyForPath(realPath(file)))!.content).toBe('hello\n');
-    const post = store.readEvent(store.listEventNames()[1])!;
+    const post = fileEvent(store, store.listEventNames()[1]);
     expect(post.contentHash).toBe(sha256('hello\n'));
   });
 
@@ -99,7 +117,7 @@ describe('hook.js', () => {
     runHook('pre', { cwd: work, tool_input: { file_path: file } });
     runHook('post', { cwd: work, tool_input: { file_path: file } });
     const store = new Store(home);
-    const post = store.readEvent(store.listEventNames()[1])!;
+    const post = fileEvent(store, store.listEventNames()[1]);
     expect(post.contentHash).toBe(sha256('a\r\nb\nc\rd'));
     expect(post.contentHashNormalized).toBe(sha256('a\nb\nc\nd'));
     expect(post.contentHashNormalized).toBe(normalizedHash('a\r\nb\r\nc\r\nd'));

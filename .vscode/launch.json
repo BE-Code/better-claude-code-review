@@ -10,7 +10,7 @@
         "--enable-proposed-api=be-code.claude-review"
       ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
-      "preLaunchTask": "npm: build"
+      "preLaunchTask": "F5: set up test folder and build"
     },
     {
       "name": "Run Extension (no proposed APIs)",
@@ -18,7 +18,7 @@
       "request": "launch",
       "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
-      "preLaunchTask": "npm: build"
+      "preLaunchTask": "F5: set up test folder and build"
     }
   ]
 }
