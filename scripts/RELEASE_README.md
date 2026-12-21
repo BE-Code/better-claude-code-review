@@ -1,6 +1,6 @@
 # Claude Edit Review
 
-Shows every edit Claude Code makes as inline changes in VS Code. You keep or undo each change, or a whole file at once. Git is not involved.
+Shows every edit Claude Code makes as inline changes in VS Code. You keep or undo each change, or a whole file at once. Git is not needed, except to capture changes from Claude's terminal commands (see below), and your repository is never changed.
 
 Tested with VS Code 1.151.0 on macOS (arm64). The extension uses VS Code proposed APIs, so a VS Code update can break parts of it. When that happens it falls back to stable features and keeps working.
 
@@ -22,7 +22,7 @@ The installer:
 - copies `hook.js` to `~/.claude-review/bin/` and creates `~/.claude-review/store/`
 - installs the extension with `code --install-extension`
 - adds the extension to `enable-proposed-api` in `~/.vscode/argv.json`
-- adds two hooks to `~/.claude/settings.json`, so they apply in every project
+- adds three hooks to `~/.claude/settings.json` (before and after each file edit or terminal command, and after a command that fails), so they apply in every project
 - backs up each file it edits as `argv.json.bak` and `settings.json.bak`
 
 Running it twice is safe.
@@ -44,6 +44,16 @@ A file leaves the review list when nothing is left to review. Pending reviews su
 
 Undo puts the original lines back with a normal edit, so **Edit > Undo** brings the change back. Undo on a file Claude created deletes the file after asking.
 
+### Terminal commands
+
+Changes Claude makes through terminal commands (for example `sed`, formatters or scripts) are only captured when the project folder is a Git repository, and only for files not ignored by `.gitignore`. In other folders those changes are missed, but edits made with Claude's file editing tools are still reviewed. Capturing never changes your repository: not your staging area, stash, branches or files. Snapshots are kept in `~/.claude-review` and deleted after each command. To turn this off, or to change how many files one command may change before they are left out of the review, use the settings **Claude Review: Capture Bash Edits** and **Claude Review: Max Bash Files**.
+
+A file a command deletes is listed as "deleted". Open it to see the old content as a diff. Undo writes the file back; **Edit > Undo** cannot take that back.
+
+When a command changes more files than the limit, you get a warning and those files are not added to the review. Files that were already under review are still updated.
+
+The `git` command must be on the `PATH` that Claude Code runs its hooks with. **Claude Review: Show Diagnostics** says whether each workspace folder is in a Git repository and lists the last few snapshots with their timings (from `~/.claude-review/hook.log`).
+
 ### Keys
 
 These only apply while the cursor is in a file under review.
@@ -64,12 +74,19 @@ In a file under review, Alt+F5 replaces VS Code's next/previous change for Git. 
 - `claudeReview.useInsets` (on): show removed lines inline. Needs a window reload.
 - `claudeReview.useQuickDiff` (off): also show the review in the gutter's quick diff.
 - `claudeReview.saveBeforeClaudeEdits` (off): save a file with unsaved changes when Claude is about to edit it.
+- `claudeReview.captureBashEdits` (on): capture files changed by Claude's terminal commands. Applies to Claude Code in every project on this computer.
+- `claudeReview.maxBashFiles` (100): when one command changes more files than this, they are not added to the review.
 
 To change the highlight colours, set `claudeReview.addedLineBackground` and `claudeReview.removedLineBackground` under `workbench.colorCustomizations` in your settings. Use a colour with some transparency, such as `#2ea04340`, so the selection still shows through.
 
 ## Limits
 
-- Only Claude's Edit and Write tools are captured. Changes Claude makes through Bash (`sed`, `mv` and so on) are not.
+- Changes from Claude's terminal commands are only captured in a Git repository, and not for files ignored by `.gitignore`, symlinks, submodules, or files with a Git filter (Git LFS, nbstripout, git-crypt). Git still runs those filters while taking a snapshot, so Git LFS may copy a changed LFS file into `.git/lfs/objects`.
+- Changes outside the repository a command started in, and commands Claude runs in the background, are not captured. A command that hits its timeout is captured up to that point.
+- Changes that only touch line endings are not seen when Git converts line endings (`core.autocrlf` or `text` attributes).
+- Files marked with `git update-index --skip-worktree` or `--assume-unchanged` are not captured.
+- A file a command stops ignoring (it changed `.gitignore`, or checked out another branch) is not captured. If the command also changes that file, it shows up as a new file, and Undo would delete it after asking.
+- While one of Claude's commands runs (at most 11 minutes if it is interrupted with Esc or denied), any change on disk to a file under review in that repository, such as format on save, counts as Claude's. Keep it if it is yours.
 - Notebooks, binary files and files over 2 MB are skipped.
 - Only files inside the open workspace folders are shown.
 - Remote, WSL and dev container setups are not supported.

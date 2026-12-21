@@ -12,7 +12,16 @@ const path = require('path');
 const readline = require('readline');
 
 const EXTENSION_ID = 'be-code.claude-review';
-const HOOK_MATCHER = 'Edit|MultiEdit|Write';
+/** PreToolUse and PostToolUse: the file editing tools, and the shell tools (PowerShell is Claude Code's shell on Windows). */
+const HOOK_MATCHER = 'Edit|MultiEdit|Write|Bash|PowerShell';
+/** PostToolUseFailure: a shell command that exits non-zero is reported here, not to PostToolUse. */
+const FAILURE_MATCHER = 'Bash|PowerShell';
+/** Our hook entries: event, the phase argument its command gets, matcher. */
+const HOOK_EVENTS = [
+  ['PreToolUse', 'pre', HOOK_MATCHER],
+  ['PostToolUse', 'post', HOOK_MATCHER],
+  ['PostToolUseFailure', 'post', FAILURE_MATCHER],
+];
 const FORMAT = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } };
 
 // -----------------------------------------------------------------------------
@@ -175,19 +184,17 @@ function findOurHooks(value, event) {
 }
 
 /**
- * Add the PreToolUse and PostToolUse hooks to Claude Code's settings.json,
- * merging into any existing hooks. If our hook is already there it is left in
- * place, but its command is updated when it differs (for example, the node
- * path it used is gone). Running twice is safe.
+ * Add the PreToolUse, PostToolUse and PostToolUseFailure hooks to Claude
+ * Code's settings.json, merging into any existing hooks. If our hook is
+ * already there it is left in place, but its command is updated when it
+ * differs (for example, the node path it used is gone). Running twice is safe.
  */
 function addHooks(text, commands, file = 'settings.json') {
   return editJson(text, file, (body) => {
     let out = body.trim() ? body : '{}\n';
     let changed = false;
-    for (const [event, command] of [
-      ['PreToolUse', commands.pre],
-      ['PostToolUse', commands.post],
-    ]) {
+    for (const [event, phase, matcher] of HOOK_EVENTS) {
+      const command = commands[phase];
       const value = parseOrThrow(out, file) || {};
       const ours = findOurHooks(value, event);
       if (ours.length) {
@@ -199,7 +206,7 @@ function addHooks(text, commands, file = 'settings.json') {
         continue;
       }
       const groups = value.hooks && Array.isArray(value.hooks[event]) ? value.hooks[event] : undefined;
-      const entry = { matcher: HOOK_MATCHER, hooks: [{ type: 'command', command }] };
+      const entry = { matcher, hooks: [{ type: 'command', command }] };
       const edits = groups
         ? modify(out, ['hooks', event, groups.length], entry, { ...FORMAT, isArrayInsertion: true })
         : modify(out, ['hooks', event], [entry], FORMAT);
@@ -220,7 +227,7 @@ function removeHooks(text, file = 'settings.json') {
     parseOrThrow(body, file);
     let out = body;
     let changed = false;
-    for (const event of ['PreToolUse', 'PostToolUse']) {
+    for (const [event] of HOOK_EVENTS) {
       let touched = false;
       // Remove one node at a time, re-parsing in between, last first.
       for (;;) {
@@ -410,6 +417,8 @@ module.exports = {
   quoteWinArg,
   EXTENSION_ID,
   HOOK_MATCHER,
+  FAILURE_MATCHER,
+  HOOK_EVENTS,
   paths,
   addProposedApi,
   removeProposedApi,

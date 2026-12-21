@@ -9,7 +9,7 @@
  * 2. Copies hook.js to ~/.claude-review/bin/ and creates ~/.claude-review/store/.
  * 3. Installs the extension: code --install-extension <file>.vsix --force
  * 4. Adds the extension to enable-proposed-api in VS Code's argv.json.
- * 5. Adds the PreToolUse and PostToolUse hooks to ~/.claude/settings.json.
+ * 5. Adds the PreToolUse, PostToolUse and PostToolUseFailure hooks to ~/.claude/settings.json.
  * 6. Backs up each file before editing it (<file>.bak).
  * 7. Prints a summary.
  */
@@ -83,10 +83,15 @@ async function main() {
   const settingsText = lib.readText(p.claudeSettings) ?? '';
   const settings = lib.addHooks(settingsText, commands, p.claudeSettings);
   if (settings.changed) {
-    console.log(`${dry}Adding hooks to ${p.claudeSettings}:\n  ${commands.pre}\n  ${commands.post}`);
+    console.log(
+      `${dry}Adding or updating hooks in ${p.claudeSettings}:\n` +
+        lib.HOOK_EVENTS.map(([event, phase, matcher]) => `  ${event} (${matcher}): ${commands[phase]}`).join('\n'),
+    );
     const b = lib.writeWithBackup(p.claudeSettings, settings.text, opts);
     if (b) backups.push(b);
-    summary.push(`Claude Code settings: added PreToolUse and PostToolUse hooks (matcher ${lib.HOOK_MATCHER})`);
+    summary.push(
+      `Claude Code settings: added or updated the PreToolUse and PostToolUse hooks (matcher ${lib.HOOK_MATCHER}) and the PostToolUseFailure hook (matcher ${lib.FAILURE_MATCHER}).`,
+    );
   } else {
     summary.push('Claude Code settings: hooks already present, unchanged');
   }

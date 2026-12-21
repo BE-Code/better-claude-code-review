@@ -19,7 +19,9 @@ export interface BaselineRecord {
   sessionId: string | null;
 }
 
+/** A file event: Claude is about to change a file (pre), or has changed it (post). */
 export interface EditEvent {
+  kind: 'file';
   /** File name in the events folder. */
   name: string;
   path: string;
@@ -30,6 +32,44 @@ export interface EditEvent {
   contentHashNormalized?: string | null;
   ts: string;
   tool?: string | null;
+}
+
+/** A Bash or PowerShell command is about to run in `repoRoot`: its changes may reach open documents before their post events. */
+export interface BashPreEvent {
+  kind: 'bash-pre';
+  name: string;
+  repoRoot: string;
+  toolUseId: string;
+  sessionId: string | null;
+  ts: string;
+}
+
+/** The command has finished, and the post events for the files it changed are written. */
+export interface BashPostEvent {
+  kind: 'bash-post';
+  name: string;
+  repoRoot: string;
+  toolUseId: string;
+  ts: string;
+}
+
+/** The command changed more files than the limit; those without a review already were left out. */
+export interface BashTooManyEvent {
+  kind: 'bash-too-many';
+  name: string;
+  repoRoot: string;
+  toolUseId: string;
+  count: number;
+  command: string | null;
+  ts: string;
+}
+
+export type BashEvent = BashPreEvent | BashPostEvent | BashTooManyEvent;
+export type StoreEvent = EditEvent | BashEvent;
+
+/** The Bash settings the hook reads from <reviewHome>/config.json. */
+export interface HookConfig {
+  bash: { enabled: boolean; maxFiles: number };
 }
 
 export function reviewHome(): string {
@@ -94,12 +134,23 @@ export function readReviewable(file: string): ReadResult {
   try {
     stat = fs.statSync(file);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
-    throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    // ENOTDIR: a folder on the path is now a file.
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing' };
+    return { kind: 'skip', reason: `cannot read (${code ?? err})` };
   }
   if (!stat.isFile()) return { kind: 'skip', reason: 'not a regular file' };
   if (stat.size > MAX_REVIEW_BYTES) return { kind: 'skip', reason: 'larger than 2 MB' };
-  const bytes = fs.readFileSync(file);
+  return reviewableText(fs.readFileSync(file));
+}
+
+/**
+ * The checks readReviewable applies, on bytes already in memory: at most
+ * 2 MB, no NUL bytes, valid UTF-8, BOM dropped. Must match reviewableText in
+ * hook/hook.js.
+ */
+export function reviewableText(bytes: Uint8Array): Exclude<ReadResult, { kind: 'missing' }> {
+  if (bytes.length > MAX_REVIEW_BYTES) return { kind: 'skip', reason: 'larger than 2 MB' };
   if (bytes.includes(0)) return { kind: 'skip', reason: 'binary' };
   let content: string;
   try {
@@ -115,8 +166,13 @@ export class Store {
   readonly root: string;
   readonly baselinesDir: string;
   readonly eventsDir: string;
+  /** Settings for the hook, copied from VS Code's. */
+  readonly configFile: string;
+  readonly hookLog: string;
 
-  constructor(home = reviewHome()) {
+  constructor(readonly home = reviewHome()) {
+    this.configFile = path.join(home, 'config.json');
+    this.hookLog = path.join(home, 'hook.log');
     this.root = path.join(home, 'store');
     this.baselinesDir = path.join(this.root, 'baselines');
     this.eventsDir = path.join(this.root, 'events');
@@ -180,18 +236,33 @@ export class Store {
     return names.filter((n) => n.endsWith('.json') && !n.startsWith('.')).sort(compareEventNames);
   }
 
-  readEvent(name: string): EditEvent | undefined {
+  readEvent(name: string): StoreEvent | undefined {
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(this.eventsDir, name), 'utf8'));
-      if (!raw || typeof raw.path !== 'string' || (raw.phase !== 'pre' && raw.phase !== 'post')) return undefined;
+      if (!raw) return undefined;
+      const ts = typeof raw.ts === 'string' ? raw.ts : name.split('-')[0];
+      if (raw.kind === 'bash-pre' || raw.kind === 'bash-post' || raw.kind === 'bash-too-many') {
+        if (typeof raw.repoRoot !== 'string' || typeof raw.toolUseId !== 'string') return undefined;
+        const common = { name, repoRoot: raw.repoRoot, toolUseId: raw.toolUseId, ts };
+        if (raw.kind === 'bash-pre') return { kind: 'bash-pre', ...common, sessionId: raw.sessionId ?? null };
+        if (raw.kind === 'bash-post') return { kind: 'bash-post', ...common };
+        return {
+          kind: 'bash-too-many',
+          ...common,
+          count: typeof raw.count === 'number' ? raw.count : 0,
+          command: typeof raw.command === 'string' ? raw.command : null,
+        };
+      }
+      if (typeof raw.path !== 'string' || (raw.phase !== 'pre' && raw.phase !== 'post')) return undefined;
       return {
+        kind: 'file',
         name,
         path: raw.path,
         phase: raw.phase,
         sessionId: raw.sessionId ?? null,
         contentHash: raw.contentHash ?? null,
         contentHashNormalized: raw.contentHashNormalized ?? null,
-        ts: typeof raw.ts === 'string' ? raw.ts : name.split('-')[0],
+        ts,
         tool: raw.tool ?? null,
       };
     } catch {
@@ -205,6 +276,21 @@ export class Store {
     } catch {
       /* already gone */
     }
+  }
+
+  /**
+   * Write the hook's settings if they differ from what is there, so several
+   * windows do not keep rewriting the file. Returns true if it wrote.
+   */
+  writeConfig(config: HookConfig): boolean {
+    const text = JSON.stringify(config, null, 2) + '\n';
+    try {
+      if (fs.readFileSync(this.configFile, 'utf8') === text) return false;
+    } catch {
+      /* missing or unreadable: write it */
+    }
+    writeAtomic(this.configFile, text);
+    return true;
   }
 
   /** Milliseconds since the epoch encoded in an event file name, or NaN. */
@@ -226,13 +312,22 @@ function parseBaseline(raw: string): BaselineRecord | undefined {
   };
 }
 
+/**
+ * Event file names in time order. On a tie: a Bash window opens first, then
+ * file pre events, then everything else, and a Bash window closes last.
+ */
 export function compareEventNames(a: string, b: string): number {
   const ta = a.split('-')[0];
   const tb = b.split('-')[0];
   if (ta !== tb) return ta < tb ? -1 : 1;
-  const pa = a.endsWith('-pre.json') ? 0 : 1;
-  const pb = b.endsWith('-pre.json') ? 0 : 1;
-  return pa - pb || (a < b ? -1 : a > b ? 1 : 0);
+  return eventRank(a) - eventRank(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+function eventRank(name: string): number {
+  if (name.endsWith('-bash-pre.json')) return 0;
+  if (name.endsWith('-pre.json')) return 1;
+  if (name.endsWith('-bash-post.json')) return 3;
+  return 2;
 }
 
 export function writeAtomic(file: string, data: string): void {

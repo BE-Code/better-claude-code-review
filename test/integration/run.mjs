@@ -53,6 +53,7 @@ for (const mode of modes) {
         CR_MODE: mode,
         CR_WORKSPACE: workspace,
         CR_HOOK: path.join(root, 'hook/hook.js'),
+        ...(process.env.CR_ONLY ? { CR_ONLY: process.env.CR_ONLY } : {}),
       },
     });
   } catch (err) {

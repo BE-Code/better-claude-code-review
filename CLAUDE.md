@@ -14,19 +14,20 @@ Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit
 
 ## Do not touch the user's real setup
 
-- Never run the installer, uninstaller or hook against the real home folder. Set `CLAUDE_REVIEW_HOME` (store) and `CLAUDE_REVIEW_INSTALL_HOME` (installer paths) to a temp folder. A VS Code launched without `CLAUDE_REVIEW_HOME` creates `~/.claude-review/` for real.
+- Never run the installer, uninstaller or hook against the real home folder. The Bash path of the hook runs Git: point it only at temp repositories, and keep the `.git` byte-for-byte checks in `test/hookBash.test.ts` passing (the hook must never write the user's repository). Set `CLAUDE_REVIEW_HOME` (store) and `CLAUDE_REVIEW_INSTALL_HOME` (installer paths) to a temp folder. A VS Code launched without `CLAUDE_REVIEW_HOME` creates `~/.claude-review/` for real.
 - Do not edit the user's `argv.json` or `~/.claude/settings.json` unless they ask.
 
 ## Must stay in sync
 
-- `keyForPath`, `realPath` (dangling symlinks, Windows drive-letter case) and `readReviewable` (2 MB limit, NUL check, fatal UTF-8, BOM dropped) exist in both `hook/hook.js` and `src/store/store.ts`. A mismatch silently splits one file into two reviews.
+- `keyForPath`, `realPath` (dangling symlinks, Windows drive-letter case), `readReviewable` and `reviewableText` (2 MB limit, NUL check, fatal UTF-8, BOM dropped) exist in both `hook/hook.js` and `src/store/store.ts`. A mismatch silently splits one file into two reviews.
+- Event kinds and file names (`<ts>-<key>-pre|post.json`, `<ts>-<id>-bash-pre|bash-post|bash-too-many.json`) and `config.json` (`{ bash: { enabled, maxFiles } }`) are written by the hook or the extension and read by the other.
 - `contentHashNormalized` (hook) must equal `normalizedHash` (store.ts): SHA-256 with every line ending as `\n`.
 - Hook event timestamps are `performance.timeOrigin + performance.now()` in microseconds. An earlier `hrtime`-based version was not monotonic and sorted post before pre.
 
 ## VS Code behaviour the code relies on (1.151, checked in its source or by tests)
 
-- **Closing a tab does not close the document.** `workspace.textDocuments` keeps it and `onDidCloseTextDocument` fires much later. Use `isInEditor` (tab groups) to ask "is the file open"; `findDocument` only says the model is alive.
-- **Claude's edits arrive as a reload, and a reloaded document is not dirty.** Typing always makes it dirty. Attribution depends on this (`onDocumentChange`); do not go back to time windows.
+- **Closing a tab does not close the document.** `workspace.textDocuments` keeps it and `onDidCloseTextDocument` fires much later. Use `isInEditor` / `docInEditor` (tab groups) to ask "is the file open"; `findDocument` only says the model is alive. Such a document can lag behind the disk, so `track` and `syncAfterPost` read the disk for it, and `Tracked.detached` marks a model that does not mirror the document VS Code holds (resynced on that document's next change).
+- **Claude's edits arrive as a reload, and a reloaded document is not dirty and equals the file on disk.** Typing makes it dirty, but the change event for the *first* edit of a clean document still reports `isDirty: false` (a second event with no changes then reports `true`). So attribution (`onDocumentChange`) also requires the change to look like a reload (`looksLikeReload`: the document equals the disk, or the disk differs from the model's text before the change). Do not go back to time windows, and do not rely on `isDirty` alone.
 - **VS Code normalises mixed line endings on load,** so compare normalised hashes and call `adoptDocumentEol` wherever the model meets a document.
 - **`TextDocument.save()` runs save participants** (format on save, trim whitespace). Undo uses `workbench.action.files.saveWithoutFormatting`, which only saves the active editor and takes no arguments.
 - **Proposed APIs are checked inside each function,** not on property access. `probeCapabilities` makes a deliberately invalid call and reads the error text.

@@ -4,8 +4,10 @@ const vscode = require('vscode');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const MODE = process.env.CR_MODE;
+const HOME = process.env.CLAUDE_REVIEW_HOME;
 const WS = fs.realpathSync.native(process.env.CR_WORKSPACE);
 const hook = require(process.env.CR_HOOK);
 const EXT_ID = 'be-code.claude-review';
@@ -71,6 +73,11 @@ test('activates and probes proposed APIs', async () => {
   api = await ext.activate();
   assert.strictEqual(api.caps.proposed, MODE === 'proposed', `caps: ${JSON.stringify(api.caps)}`);
   assert.strictEqual(api.caps.insets, MODE === 'proposed');
+});
+
+test('activation writes the hook config when it is missing', async () => {
+  const config = JSON.parse(fs.readFileSync(path.join(HOME, 'config.json'), 'utf8'));
+  assert.deepStrictEqual(config, { bash: { enabled: true, maxFiles: 100 } });
 });
 
 test('loads a pending review left by an earlier session', async () => {
@@ -303,6 +310,26 @@ test('user edits while Claude is not editing count as the user\'s, even right af
   assert.strictEqual(tracked('g.txt').model.baselineText(), lines('a', 'b', 'czz'));
 });
 
+test('review finding: the first keystroke in a clean document while Claude\'s edit is pending is the user\'s', async () => {
+  // VS Code's change event for the first edit of a clean document says it is
+  // not dirty; only a second, empty event says it is.
+  fs.writeFileSync(file('k.txt'), lines('a', 'b', 'c'));
+  const editor = await open('k.txt');
+  claudeEdit('k.txt', lines('A', 'b', 'c'));
+  await waitFor('k edit', () => hunkCount('k.txt') === 1 && editor.document.getText() === lines('A', 'b', 'c'), 8000, 'k.txt');
+  // Claude is about to edit again (a pre event with no post yet).
+  hook.handle('pre', { session_id: 'it', cwd: WS, tool_name: 'Edit', tool_input: { file_path: file('k.txt') } });
+  await waitFor('pre seen', () => tracked('k.txt').pendingPreAt !== undefined, 8000, 'k.txt');
+  await editor.edit((eb) => eb.insert(new vscode.Position(2, 0), 'mine '));
+  await sleep(300);
+  assert.strictEqual(hunkCount('k.txt'), 1, state('k.txt'));
+  assert.strictEqual(tracked('k.txt').model.baselineText(), lines('a', 'b', 'mine c'));
+  hook.handle('post', { session_id: 'it', cwd: WS, tool_name: 'Edit', tool_input: { file_path: file('k.txt') } });
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+  await vscode.commands.executeCommand('claudeReview.keepFile', editor.document.uri);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
 test('review finding: Ctrl+Z after undoing the only change brings the review back', async () => {
   fs.writeFileSync(file('h.txt'), lines('a', 'b', 'c'));
   const editor = await open('h.txt');
@@ -449,6 +476,302 @@ test('floating bar: Keep All and Undo All copies act on the editor they are in',
   assert.strictEqual(fs.readFileSync(file('bar2.txt'), 'utf8'), lines('r', 's'));
 });
 
+
+// -----------------------------------------------------------------------------
+// Claude's terminal commands. The real hook snapshots a Git repository inside
+// the workspace around each simulated command.
+
+const REPO = path.join(WS, 'repo');
+function gitRepo() {
+  if (fs.existsSync(path.join(REPO, '.git'))) return;
+  fs.mkdirSync(REPO, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: REPO });
+}
+let bashCalls = 0;
+const bashInput = (id) => ({ session_id: 'it', cwd: REPO, tool_name: 'Bash', tool_use_id: id, tool_input: { command: `simulated ${id}` } });
+const bashPre = (id) => hook.handle('pre', bashInput(id));
+const bashPost = (id) => hook.handle('post', bashInput(id));
+const bashOpen = (id) => api.controller.openBashWindows().some((w) => w.toolUseId === id);
+const readConfig = () => JSON.parse(fs.readFileSync(path.join(HOME, 'config.json'), 'utf8'));
+
+test('Bash: a command changes an open file already under review: Claude\'s change, earlier hunks kept', async () => {
+  gitRepo();
+  const name = 'repo/r1.txt';
+  const base = lines('a', 'b', 'c', 'd', 'e');
+  fs.writeFileSync(file(name), base);
+  const editor = await open(name);
+  claudeEdit(name, lines('A', 'b', 'c', 'd', 'e'));
+  await waitFor('first hunk', () => hunkCount(name) === 1, 8000, name);
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  const after = lines('A', 'b', 'C', 'd', 'e');
+  fs.writeFileSync(file(name), after);
+  // VS Code reloads the file before the post hook runs: it must already count as Claude's.
+  await waitFor('VS Code reloads', () => editor.document.getText() === after, 8000, name);
+  await sleep(150);
+  assert.strictEqual(hunkCount(name), 2, state(name));
+  assert.strictEqual(tracked(name).model.baselineText(), base);
+  bashPost(id);
+  await waitFor('Bash window closed', () => !bashOpen(id), 8000, name);
+  await sleep(300);
+  assert.strictEqual(hunkCount(name), 2, state(name));
+  assert.strictEqual(tracked(name).model.baselineText(), base);
+  await vscode.commands.executeCommand('claudeReview.keepFile', editor.document.uri);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
+test('Bash: a command changes an open file with no baseline: it appears for review', async () => {
+  gitRepo();
+  const name = 'repo/r2.txt';
+  fs.writeFileSync(file(name), lines('x', 'y', 'z'));
+  const editor = await open(name);
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.writeFileSync(file(name), lines('x', 'Y', 'z', 'w'));
+  await waitFor('VS Code reloads', () => editor.document.getText() === lines('x', 'Y', 'z', 'w'), 8000, name);
+  bashPost(id);
+  await waitFor('listed', () => inList(name), 8000, name);
+  const t = tracked(name);
+  assert.strictEqual(t.model.baselineText(), lines('x', 'y', 'z'));
+  assert.deepStrictEqual(t.model.exactHunks().map((h) => [h.removed, h.added]), [[['y\n'], ['Y\n']], [[], ['w\n']]]);
+  await vscode.commands.executeCommand('claudeReview.keepFile', editor.document.uri);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
+test('Bash: typing while a command runs is the user\'s', async () => {
+  gitRepo();
+  const name = 'repo/r3.txt';
+  fs.writeFileSync(file(name), lines('1', '2', '3', '4'));
+  const editor = await open(name);
+  claudeEdit(name, lines('1', 'TWO', '3', '4'));
+  await waitFor('hunk', () => hunkCount(name) === 1, 8000, name);
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  await waitFor('Bash window open', () => bashOpen(id));
+  // The first keystroke in a clean document: VS Code reports it as not dirty.
+  await editor.edit((eb) => eb.insert(new vscode.Position(3, 0), 'typed '));
+  await sleep(300);
+  // Outside every hunk: it went into the baseline, so it is not a change to review.
+  assert.strictEqual(hunkCount(name), 1, state(name));
+  assert.strictEqual(tracked(name).model.baselineText(), lines('1', '2', '3', 'typed 4'));
+  bashPost(id);
+  await vscode.commands.executeCommand('workbench.action.files.revert');
+  await vscode.commands.executeCommand('claudeReview.keepFile', editor.document.uri);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
+test('Bash: a command window with no end event closes after its timeout', async () => {
+  gitRepo();
+  const name = 'repo/r4.txt';
+  fs.writeFileSync(file(name), lines('p', 'q', 'r', 's', 't'));
+  const editor = await open(name);
+  claudeEdit(name, lines('P', 'q', 'r', 's', 't'));
+  await waitFor('hunk', () => hunkCount(name) === 1, 8000, name);
+  // A bash-pre written almost 11 minutes ago (Claude Code's Bash timeout is 10).
+  const id = 'toolu_it_stale';
+  const ms = Date.now() - 11 * 60_000 + 3000;
+  const ts = `${String(ms).padStart(13, '0')}.000`;
+  fs.writeFileSync(
+    path.join(HOME, 'store', 'events', `${ts}-${id}-bash-pre.json`),
+    JSON.stringify({ kind: 'bash-pre', repoRoot: REPO, toolUseId: id, sessionId: 'it', ts }),
+  );
+  await waitFor('Bash window open', () => bashOpen(id));
+  // While it is open, a reload is Claude's.
+  fs.writeFileSync(file(name), lines('P', 'q', 'R', 's', 't'));
+  await waitFor('reload 1', () => editor.document.lineAt(2).text === 'R', 8000, name);
+  await sleep(150);
+  assert.strictEqual(hunkCount(name), 2, state(name));
+  await waitFor('Bash window closed', () => !bashOpen(id), 8000, name);
+  // After it closed, a reload with no event of Claude's is the user's.
+  fs.writeFileSync(file(name), lines('P', 'q', 'R', 's', 'T'));
+  await waitFor('reload 2', () => editor.document.lineAt(4).text === 'T', 8000, name);
+  await sleep(300);
+  assert.strictEqual(hunkCount(name), 2, state(name));
+  assert.strictEqual(tracked(name).model.baselineText(), lines('p', 'q', 'r', 's', 'T'));
+  await vscode.commands.executeCommand('claudeReview.keepFile', editor.document.uri);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
+test('Bash: a deleted file is listed as deleted, opens as a diff, and Keep All, Undo All and recreating it work', async () => {
+  gitRepo();
+  const name = 'repo/del.txt';
+  const content = lines('keep', 'me');
+  const deleteByBash = async () => {
+    const id = `toolu_it_${++bashCalls}`;
+    bashPre(id);
+    fs.unlinkSync(file(name));
+    bashPost(id);
+    await waitFor('listed as deleted', () => inList(name) && tracked(name).missing, 8000, name);
+  };
+
+  // Keep All: the deletion stays, the review ends.
+  fs.writeFileSync(file(name), content);
+  await deleteByBash();
+  let t = tracked(name);
+  assert.strictEqual(t.model.baselineText(), content);
+  assert.match(String(api.tree.getTreeItem(t).description), /deleted/);
+  await vscode.commands.executeCommand('claudeReview.openFile', t);
+  await waitFor('diff opened', () => vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputTextDiff);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  const stored = api.controller.store.baselineFile(t.key);
+  await vscode.commands.executeCommand('claudeReview.keepFile', t);
+  await waitFor('baseline removed', () => !inList(name) && !fs.existsSync(stored), 8000, name);
+  assert.ok(!fs.existsSync(file(name)));
+
+  // Undo All: the file comes back.
+  fs.writeFileSync(file(name), content);
+  await deleteByBash();
+  await vscode.commands.executeCommand('claudeReview.undoFile', tracked(name));
+  await waitFor('restored', () => !inList(name) && fs.existsSync(file(name)), 8000, name);
+  assert.strictEqual(fs.readFileSync(file(name), 'utf8'), content);
+
+  // Recreated by hand: a normal tracked file again, compared with the baseline.
+  await deleteByBash();
+  fs.writeFileSync(file(name), lines('keep', 'you'));
+  await waitFor('recreated', () => tracked(name) && !tracked(name).missing && hunkCount(name) === 1, 8000, name);
+  t = tracked(name);
+  assert.deepStrictEqual(t.model.exactHunks().map((h) => [h.removed, h.added]), [[['me\n'], ['you\n']]]);
+  assert.doesNotMatch(String(api.tree.getTreeItem(t).description), /deleted/);
+  await vscode.commands.executeCommand('claudeReview.keepFile', t);
+  await waitFor('kept', () => !inList(name), 8000, name);
+});
+
+test('Bash: a file deleted after its tab was closed is still shown as deleted', async () => {
+  gitRepo();
+  const name = 'repo/del2.txt';
+  fs.writeFileSync(file(name), lines('was', 'open'));
+  await open(name);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  // The document outlives its tab.
+  assert.ok(vscode.workspace.textDocuments.some((d) => d.uri.fsPath === file(name)));
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.unlinkSync(file(name));
+  bashPost(id);
+  await waitFor('listed as deleted', () => inList(name) && tracked(name).missing, 8000, name);
+  assert.strictEqual(tracked(name).model.baselineText(), lines('was', 'open'));
+  await vscode.commands.executeCommand('claudeReview.undoFile', tracked(name));
+  await waitFor('restored', () => !inList(name) && fs.existsSync(file(name)), 8000, name);
+});
+
+test('review finding: a file open in a tab that a command deletes is reviewed as deleted, and survives closing the tab', async () => {
+  gitRepo();
+  const name = 'repo/opendel.txt';
+  fs.writeFileSync(file(name), lines('open', 'file'));
+  await open(name);
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.unlinkSync(file(name));
+  bashPost(id);
+  await waitFor('listed as deleted', () => inList(name) && tracked(name).missing, 8000, name);
+  assert.strictEqual(tracked(name).model.baselineText(), lines('open', 'file'));
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await sleep(500);
+  assert.ok(inList(name), 'still listed after closing its tab');
+  assert.ok(fs.existsSync(api.controller.store.baselineFile(tracked(name).key)));
+  await vscode.commands.executeCommand('claudeReview.undoFile', tracked(name));
+  await waitFor('restored', () => !inList(name) && fs.existsSync(file(name)), 8000, name);
+  assert.strictEqual(fs.readFileSync(file(name), 'utf8'), lines('open', 'file'));
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+});
+
+test('review finding: an open file already under review that a command deletes is shown as deleted', async () => {
+  gitRepo();
+  const name = 'repo/revdel.txt';
+  fs.writeFileSync(file(name), lines('a', 'b'));
+  const editor = await open(name);
+  claudeEdit(name, lines('A', 'b'));
+  await waitFor('hunk', () => hunkCount(name) === 1 && editor.document.getText() === lines('A', 'b'), 8000, name);
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.unlinkSync(file(name));
+  bashPost(id);
+  await waitFor('shown as deleted', () => tracked(name)?.missing, 8000, name);
+  // The deletion is reviewed against the baseline from before Claude's edit.
+  assert.deepStrictEqual(tracked(name).model.exactHunks().map((h) => [h.removed, h.added]), [[['a\n', 'b\n'], []]]);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await vscode.commands.executeCommand('claudeReview.keepFile', tracked(name));
+  await waitFor('kept', () => !tracked(name), 8000, name);
+});
+
+test('review finding: a deleted file restored by hand while VS Code still holds its document keeps a sound baseline', async () => {
+  gitRepo();
+  const name = 'repo/lingerdel.txt';
+  fs.writeFileSync(file(name), lines('l1', 'l2', 'l3'));
+  await open(name);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.unlinkSync(file(name));
+  bashPost(id);
+  await waitFor('listed as deleted', () => inList(name) && tracked(name).missing, 8000, name);
+  // Restored right away (before the 2 s poll), with other content: the old document reloads.
+  fs.writeFileSync(file(name), lines('l1', 'L2', 'l3', 'l4'));
+  await waitFor('back as a normal file', () => tracked(name) && !tracked(name).missing && hunkCount(name) > 0, 8000, name);
+  await sleep(500);
+  const t = tracked(name);
+  assert.strictEqual(t.model.baselineText(), lines('l1', 'l2', 'l3'), state(name));
+  assert.strictEqual(t.model.currentText(), lines('l1', 'L2', 'l3', 'l4'), state(name));
+  await sleep(500);
+  assert.strictEqual(JSON.parse(fs.readFileSync(api.controller.store.baselineFile(t.key), 'utf8')).content, lines('l1', 'l2', 'l3'));
+  await vscode.commands.executeCommand('claudeReview.keepFile', t);
+  await waitFor('kept', () => !inList(name), 8000, name);
+});
+
+test('review finding: a command changing a file whose tab closed is reviewed even if its post event comes before the reload', async () => {
+  gitRepo();
+  const name = 'repo/stale.txt';
+  fs.writeFileSync(file(name), lines('one', 'two', 'three'));
+  await open(name);
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  const id = `toolu_it_${++bashCalls}`;
+  bashPre(id);
+  fs.writeFileSync(file(name), lines('one', 'TWO', 'three'));
+  bashPost(id);
+  // Handle the events now, before VS Code can reload the closed tab's document.
+  api.controller.processEvents();
+  await sleep(1500);
+  assert.ok(inList(name), state(name));
+  assert.deepStrictEqual(tracked(name).model.exactHunks().map((h) => [h.removed, h.added]), [[['two\n'], ['TWO\n']]]);
+  await vscode.commands.executeCommand('claudeReview.keepFile', tracked(name));
+  await waitFor('kept', () => !inList(name), 8000, name);
+});
+
+test('Bash: settings reach the hook; too many files shows a warning; capture can be turned off', async () => {
+  gitRepo();
+  const cfg = () => vscode.workspace.getConfiguration('claudeReview');
+  await cfg().update('maxBashFiles', 2, vscode.ConfigurationTarget.Global);
+  await waitFor('config.json follows maxBashFiles', () => readConfig().bash.maxFiles === 2);
+  try {
+    const id = `toolu_it_${++bashCalls}`;
+    bashPre(id);
+    for (const n of ['m1', 'm2', 'm3']) fs.writeFileSync(file(`repo/${n}.txt`), `${n}\n`);
+    bashPost(id);
+    await waitFor('warning shown', () => api.bashWarnings.some((m) => m === "Claude's command changed 3 files. They were not added to the review."));
+    await sleep(300);
+    for (const n of ['m1', 'm2', 'm3']) assert.ok(!tracked(`repo/${n}.txt`), n);
+  } finally {
+    await cfg().update('maxBashFiles', undefined, vscode.ConfigurationTarget.Global);
+  }
+  await waitFor('config.json back to the default', () => readConfig().bash.maxFiles === 100);
+
+  await cfg().update('captureBashEdits', false, vscode.ConfigurationTarget.Global);
+  try {
+    await waitFor('config.json follows captureBashEdits', () => readConfig().bash.enabled === false);
+    fs.writeFileSync(file('repo/off.txt'), 'one\n');
+    const id = `toolu_it_${++bashCalls}`;
+    bashPre(id);
+    fs.writeFileSync(file('repo/off.txt'), 'two\n');
+    bashPost(id);
+    await sleep(2500);
+    assert.ok(!bashOpen(id));
+    assert.ok(!tracked('repo/off.txt'));
+  } finally {
+    await cfg().update('captureBashEdits', undefined, vscode.ConfigurationTarget.Global);
+  }
+  await waitFor('config.json enabled again', () => readConfig().bash.enabled === true);
+});
+
 // Keeps every pending change, so it stays last.
 test('floating bar on a file without changes: Review Next File and Keep All Changes', async () => {
   fs.writeFileSync(file('plain.txt'), lines('nothing', 'here'));
@@ -471,7 +794,10 @@ test('floating bar on a file without changes: Review Next File and Keep All Chan
 
 module.exports.run = async function run() {
   let failures = 0;
-  for (const { name, fn } of tests) {
+  // CR_ONLY=<text>: run only tests whose name contains it (and activation, which every test needs).
+  const only = process.env.CR_ONLY;
+  const selected = only ? tests.filter((t, i) => i === 0 || t.name.includes(only)) : tests;
+  for (const { name, fn } of selected) {
     try {
       await fn();
       console.log(`  ✓ ${name}`);
@@ -480,6 +806,6 @@ module.exports.run = async function run() {
       console.log(`  ✗ ${name}\n    ${err && err.stack ? err.stack.split('\n').slice(0, 14).join('\n    ') : err}`);
     }
   }
-  console.log(`${tests.length - failures} passed, ${failures} failed (${MODE})`);
+  console.log(`${selected.length - failures} passed, ${failures} failed (${MODE})`);
   if (failures) throw new Error(`${failures} integration test(s) failed`);
 };
