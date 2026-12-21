@@ -25,6 +25,7 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
+    "dev:setup": "node scripts/dev-setup.mjs",
     "typecheck": "tsc -p . --noEmit",
     "test": "vitest run",
     "dts": "cd src/proposed/types && npx @vscode/dts dev",

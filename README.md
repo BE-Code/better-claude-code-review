@@ -121,7 +121,7 @@ Bash capture (v2):
 ```sh
 npm install
 npm run build        # bundle to dist/
-npm test             # unit tests: model, hook, installer JSON editing
+npm test             # unit tests: model, hook, installer JSON editing, F5 setup
 npm run typecheck
 node test/integration/run.mjs            # integration tests in VS Code, with and without proposed APIs
 node test/integration/run.mjs stable     # one mode only
@@ -129,9 +129,15 @@ CR_ONLY="Bash:" node test/integration/run.mjs proposed   # only tests whose name
 npm run package      # typecheck, test, bundle, then release/ with the .vsix, installer, hook and README
 ```
 
-Press F5 and choose **Run Extension**. `.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks.
+To try it with F5, first copy `.env.example` to `.env` (not committed) and set `CLAUDE_REVIEW_TEST_FOLDER` to a folder outside this repository, for Claude Code to work in. Then press F5 and choose **Run Extension**. Before each launch, `npm run dev:setup` ([scripts/dev-setup.mjs](scripts/dev-setup.mjs)) runs, then the build:
 
-Under F5, Claude Code still needs the hooks. If a test project's `.claude/settings.local.json` points at `hook/hook.js` in this repo, give it the same three entries the installer writes: `PreToolUse` and `PostToolUse` with matcher `Edit|MultiEdit|Write|Bash|PowerShell`, and `PostToolUseFailure` with `Bash|PowerShell`. With the v1 matcher (`Edit|MultiEdit|Write`) the hook never runs for terminal commands, so nothing they change is captured. Start a new Claude Code session after changing hooks.
+- With no test folder set, it fails, and VS Code reports the failed task instead of launching (unless you choose **Debug Anyway**).
+- It creates the folder if it does not exist, and runs `git init` there if it is not in a Git repository (terminal command capture needs one).
+- It writes the current hook entries, pointing at `hook/hook.js` in this repository, to the folder's `.claude/settings.local.json`. Only the `hooks` key is replaced; other settings stay. `~/.claude/settings.json` is not touched.
+
+In the window that opens, open the test folder and start a new Claude Code session there. A session started before the hooks changed may not use them.
+
+`.vscode/launch.json` passes `--enable-proposed-api=be-code.claude-review`; without it, proposed APIs stay blocked even under F5. **Run Extension (no proposed APIs)** exercises the fallbacks. Under F5 the extension and the hook share the real store, `~/.claude-review/`.
 
 The integration tests launch the installed VS Code (or `VSCODE_PATH`) with a throwaway profile, workspace and store (`CLAUDE_REVIEW_HOME`). They simulate Claude by calling the real hook around disk writes, then drive the extension's commands and VS Code's Undo. The Bash tests make a Git repository in `workspace/repo/` and run the real hook's Bash path around their writes. The extension's log is in the profile, under `user/logs/*/window1/exthost/be-code.claude-review/`.
 
