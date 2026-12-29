@@ -150,7 +150,7 @@ A Marketplace build would remove `enabledApiProposals` from `package.json` and t
 
 ### Publishing a release
 
-1. In a branch, set the new version in `package.json` and `package-lock.json`: `npm version 1.2.0 --no-git-tag-version`. Commit it and merge the pull request.
+1. In a branch, change `"version"` in `package.json` (for example to `1.2.0`), then run `npm install` so `package-lock.json` picks up the new version. Commit both files and merge the pull request.
 2. On GitHub, open **Actions > Release > Run workflow**, keep the branch on `main`, and run it. Or from a terminal: `gh workflow run release.yml --ref main`.
 
 [.github/workflows/release.yml](.github/workflows/release.yml) only runs when started by hand. It refuses any branch but `main`, and a version whose tag `v<version>` already exists. It then runs `npm ci` and `npm run package` (type check, unit tests, bundle) in a job whose token can only read. A second job, the only one whose token can write, creates the tag on the exact commit that was built and a GitHub Release with generated notes and three assets:
