@@ -41,6 +41,7 @@ export function registerUpdates(context: vscode.ExtensionContext): Updates {
   const name = pkg.displayName ?? 'Claude Edit Review';
   const checker = new UpdateChecker({
     currentVersion: pkg.version,
+    startedAt: Date.now(),
     state: context.globalState,
     now: () => Date.now(),
     enabled: () => vscode.workspace.getConfiguration('claudeReview').get<boolean>('checkForUpdates', true) !== false,
@@ -75,7 +76,7 @@ export function registerUpdates(context: vscode.ExtensionContext): Updates {
         await vscode.env.openExternal(vscode.Uri.parse(`${RELEASES_PAGE}/tag/${tag}`));
         return;
       }
-      await runInTerminal(context, name, version, updateCommand(tag, vscode.env.appName.includes('Insiders')), userNotify(name));
+      await runInTerminal(context, checker, name, version, updateCommand(tag, vscode.env.appName.includes('Insiders')), userNotify(name));
     },
   });
 
@@ -104,7 +105,7 @@ export function registerUpdates(context: vscode.ExtensionContext): Updates {
       },
     });
   }
-  return { checker, runInTerminal: (version, command, notify) => runInTerminal(context, name, version, command, notify) };
+  return { checker, runInTerminal: (version, command, notify) => runInTerminal(context, checker, name, version, command, notify) };
 }
 
 /** The latest release's tag_name, from the GitHub API (unauthenticated: 60 requests an hour per IP address). */
@@ -180,6 +181,7 @@ function userNotify(name: string): UpdateNotify {
  */
 async function runInTerminal(
   context: vscode.ExtensionContext,
+  checker: UpdateChecker,
   name: string,
   version: string,
   command: string,
@@ -199,7 +201,7 @@ async function runInTerminal(
     const installed = outcome.result.version ?? version;
     const restart = outcome.result.restartNeeded === true;
     log.info(`Update to ${installed} installed${restart ? '; argv.json changed, full restart needed' : ''}.`);
-    await context.globalState.update(KEYS.installedVersion, installed);
+    await checker.recordInstalled(installed);
     await notify.installed(installed, restart);
     return 'installed';
   }
@@ -277,7 +279,7 @@ function waitForResult(file: string, terminal: vscode.Terminal): Promise<WaitOut
 }
 
 /** Lines for "Show Diagnostics". */
-export function updateDiagnostics(context: vscode.ExtensionContext): string[] {
+export function updateDiagnostics(context: vscode.ExtensionContext, checker: UpdateChecker): string[] {
   const s = context.globalState;
   const when = (t: number | undefined) => (typeof t === 'number' ? new Date(t).toLocaleString() : 'never');
   const enabled = vscode.workspace.getConfiguration('claudeReview').get<boolean>('checkForUpdates', true) !== false;
@@ -290,7 +292,7 @@ export function updateDiagnostics(context: vscode.ExtensionContext): string[] {
   if (skipped) lines.push(`  Skipped version: ${skipped}`);
   const snooze = s.get<number>(KEYS.snoozeUntil);
   if (typeof snooze === 'number' && snooze > Date.now()) lines.push(`  Snoozed until: ${when(snooze)}`);
-  const installed = s.get<string>(KEYS.installedVersion);
+  const installed = checker.awaitingReload();
   if (installed) lines.push(`  Installed, waiting for a reload: ${installed}`);
   return lines;
 }

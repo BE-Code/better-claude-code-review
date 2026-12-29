@@ -148,7 +148,7 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
     }),
   );
 
-  registerCommands(context, controller, () => diagnosticsText(context, caps, controller, useInsets));
+  registerCommands(context, controller, () => diagnosticsText(context, caps, controller, useInsets, updates));
 
   // Context keys for menus and keybindings.
   const updateContext = () => {
@@ -224,6 +224,7 @@ function diagnosticsText(
   caps: Capabilities,
   controller: ReviewController,
   useInsets: boolean,
+  updates: Updates,
 ): string {
   const tracked = controller.allTracked();
   const pending = controller.reviewList();
@@ -238,7 +239,7 @@ function diagnosticsText(
     `Store: ${controller.store.root}`,
     `Workspace roots: ${controller.workspaceRootCount}`,
     ...bashDiagnostics(controller),
-    ...updateDiagnostics(context),
+    ...updateDiagnostics(context, updates.checker),
     `Tracked files in this window: ${tracked.length} (${pending.length} with changes to review)`,
     ...tracked.map((t) => {
       const n = t.model.hunks.length;

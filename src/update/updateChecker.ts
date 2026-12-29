@@ -36,6 +36,8 @@ export const KEYS = {
   lastNotifiedTime: 'claudeReview.update.lastNotifiedTime',
   /** Set after "Update now" installed a version this window is not running yet (it needs a reload). */
   installedVersion: 'claudeReview.update.installedVersion',
+  /** When it did. A window that started later and still runs an older version will not get there by reloading. */
+  installedTime: 'claudeReview.update.installedTime',
 } as const;
 
 /** The subset of vscode.Memento used here. */
@@ -60,6 +62,8 @@ export interface UpdateUi {
 export interface UpdateDeps {
   /** The running extension's version, from its package.json. */
   currentVersion: string;
+  /** When this window started the extension, on the same clock as `now`. */
+  startedAt: number;
   state: StateStore;
   now(): number;
   /** The setting claudeReview.checkForUpdates. Only scheduled checks look at it. */
@@ -109,6 +113,28 @@ export class UpdateChecker {
     return this.doCheck(manual);
   }
 
+  /** Record that "Update now" installed `version`. The time goes first, so no window sees the new version with an old time. */
+  async recordInstalled(version: string): Promise<void> {
+    await this.deps.state.update(KEYS.installedTime, this.deps.now());
+    await this.deps.state.update(KEYS.installedVersion, version);
+  }
+
+  /**
+   * The version "Update now" installed that a reload of this window would start.
+   * Undefined if there is none, or if this window started after that install and
+   * still runs an older version: the user went back to it, or the install went to
+   * another VS Code or profile. Reloading does not help then, so updates are offered again.
+   */
+  awaitingReload(): string | undefined {
+    const { state, currentVersion, startedAt } = this.deps;
+    const installed = state.get<string>(KEYS.installedVersion);
+    const installedAt = state.get<number>(KEYS.installedTime);
+    if (!installed || !parseSemVer(installed) || !parseSemVer(currentVersion)) return undefined;
+    if (compareVersions(installed, currentVersion) <= 0) return undefined;
+    if (typeof installedAt !== 'number' || startedAt > installedAt) return undefined;
+    return installed;
+  }
+
   private async doCheck(manual: boolean): Promise<CheckResult> {
     const { state, now, log, ui } = this.deps;
     const current = this.deps.currentVersion;
@@ -153,14 +179,15 @@ export class UpdateChecker {
     }
     log.info(`Update check: running ${current}, latest release ${latest}.`);
 
-    const installed = state.get<string>(KEYS.installedVersion);
-    if (installed && parseSemVer(installed) && compareVersions(installed, latest) >= 0) {
+    const installed = this.awaitingReload();
+    if (installed && compareVersions(installed, latest) >= 0) {
       log.info(`Version ${installed} is already installed; this window needs a reload to use it.`);
       if (manual) await ui.needsReload(installed);
       return { outcome: 'needsReload', latest };
     }
-    // A newer release than the installed one: the marker has done its job.
-    if (installed !== undefined) await state.update(KEYS.installedVersion, undefined);
+    // A newer release than the installed one: the marker has done its job. A marker that only
+    // this window has outlived stays: windows open since before the install still need it.
+    if (installed) await state.update(KEYS.installedVersion, undefined);
 
     if (!manual) {
       const skipped = state.get<string>(KEYS.skippedVersion);

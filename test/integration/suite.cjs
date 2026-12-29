@@ -865,6 +865,7 @@ test('Updates: Update now waits for the installer in a terminal, then records th
   try {
     assert.strictEqual(await api.updates.runInTerminal('98.0.0', ok, notify), 'installed');
     assert.strictEqual(state.get('claudeReview.update.installedVersion'), '98.0.0');
+    assert.strictEqual(api.updates.checker.awaitingReload(), '98.0.0');
     assert.strictEqual(await api.updates.runInTerminal('98.0.1', okRestart, notify), 'installed');
     assert.strictEqual(await api.updates.runInTerminal('98.0.2', bad, notify), 'failed');
     assert.deepStrictEqual(notes, ['installed 98.0.0 restart=false', 'installed 98.0.1 restart=true', 'failed 98.0.2']);
@@ -882,6 +883,7 @@ test('Updates: Update now waits for the installer in a terminal, then records th
     assert.deepStrictEqual(notes.slice(3), ['failed 98.0.4']);
   } finally {
     await state.update('claudeReview.update.installedVersion', undefined);
+    await state.update('claudeReview.update.installedTime', undefined);
     for (const t of vscode.window.terminals) if (t.name.endsWith(' Update')) t.dispose();
   }
 });

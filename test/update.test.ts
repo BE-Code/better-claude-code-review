@@ -44,6 +44,7 @@ function world(opts: { current?: string; latest?: string | Error } = {}) {
     let answer: UpdateChoice = undefined;
     const deps: UpdateDeps = {
       currentVersion: current,
+      startedAt: shared.time,
       state: {
         get: <T>(k: string) => store.get(k) as T | undefined,
         update: async (k: string, v: unknown) => {
@@ -212,7 +213,8 @@ describe('update checks', () => {
   it('after Update now installed a version, windows still running the old one do not offer it again', async () => {
     const w = world();
     const old = w.makeWindow('1.0.0');
-    w.shared.store.set(KEYS.installedVersion, '1.1.0');
+    w.advance(1000);
+    await old.checker.recordInstalled('1.1.0');
     expect((await old.auto()).outcome).toBe('needsReload');
     expect((await old.manual()).outcome).toBe('needsReload');
     expect(old.calls).toEqual(['needsReload 1.1.0']);
@@ -226,9 +228,11 @@ describe('update checks', () => {
 
   it('a reloaded window being up to date does not make an old window offer the installed version again', async () => {
     const w = world();
-    w.shared.store.set(KEYS.installedVersion, '1.1.0');
-    const reloaded = w.makeWindow('1.1.0');
     const old = w.makeWindow('1.0.0');
+    w.advance(1000);
+    await old.checker.recordInstalled('1.1.0');
+    w.advance(1000);
+    const reloaded = w.makeWindow('1.1.0');
     for (let h = 0; h < 72; h++) {
       expect((await reloaded.auto()).outcome).toBe('upToDate');
       w.advance(HOUR);
@@ -237,6 +241,26 @@ describe('update checks', () => {
     }
     expect(old.calls).toEqual([]);
     expect(w.shared.store.get(KEYS.installedVersion)).toBe('1.1.0');
+  });
+
+  it('offers the update again in a window that started after the install and still runs an older version', async () => {
+    const w = world();
+    const old = w.makeWindow('1.0.0');
+    w.advance(1000);
+    await old.checker.recordInstalled('1.1.0');
+    expect(old.checker.awaitingReload()).toBe('1.1.0');
+    // The user went back to 1.0.0 (or 1.1.0 went to another profile) and reloaded: another reload does not help.
+    w.advance(HOUR);
+    const wentBack = w.makeWindow('1.0.0');
+    expect(wentBack.checker.awaitingReload()).toBeUndefined();
+    expect((await wentBack.auto()).outcome).toBe('offered');
+    expect((await wentBack.manual()).outcome).toBe('offered');
+    expect(wentBack.calls).toEqual(['offer 1.1.0', 'offer 1.1.0']);
+    // A window open since before the install still only needs its reload.
+    expect((await old.manual()).outcome).toBe('needsReload');
+    // Updating again from there starts over: that window now waits for a reload.
+    await wentBack.checker.recordInstalled('1.1.0');
+    expect((await wentBack.manual()).outcome).toBe('needsReload');
   });
 
   it('refuses a tag that is not strictly vMAJOR.MINOR.PATCH[-pre], since it goes into the install command', async () => {
