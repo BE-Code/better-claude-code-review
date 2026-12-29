@@ -66,7 +66,7 @@ The extension copies two settings, `claudeReview.captureBashEdits` and `claudeRe
 | `src/update/` | Update checks against GitHub releases, and "Update now" (`updateChecker.ts` has the rules and no `vscode` import). |
 | `scripts/` | Installer, uninstaller (bundled to single files), packaging. |
 | `install.sh` | Downloads a release's bundle and runs its `install.js`. Attached to every release. |
-| `.github/` | The release workflow and `CODEOWNERS`. |
+| `.github/` | The release workflow, the pull request tests and `CODEOWNERS`. |
 | `test/` | Unit tests (vitest) and integration tests that run inside VS Code. |
 
 ### Whose change is it?
@@ -200,6 +200,7 @@ Every installed copy runs the latest release's `install.sh` when its user clicks
 1. A branch ruleset for `main`:
    - Require a pull request before merging.
    - Require review from Code Owners.
+   - Require status checks to pass: add `test`, the job in [.github/workflows/test.yml](.github/workflows/test.yml) (it can be picked once it has run on a pull request).
    - Bypass list: Repository admin only, so the owner can merge their own pull requests (GitHub does not allow approving your own).
 2. A tag ruleset for `v*` (`refs/tags/v*`): restrict updates and deletions, with the same admin-only bypass, so a released tag cannot be moved. Leave creations open: the workflow creates the tag with `GITHUB_TOKEN`. A tag pushed by hand publishes nothing; it only makes the workflow refuse that version.
 3. In **Settings > General > Releases**, turn on immutable releases if it is offered, so assets of a published release cannot be replaced.
