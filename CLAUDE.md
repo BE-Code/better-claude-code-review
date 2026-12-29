@@ -7,7 +7,7 @@ Read README.md first: it has the architecture, the attribution rules ("Whose cha
 ```sh
 npm run typecheck && npm test           # unit tests: model, fuzz, hook, installer
 node test/integration/run.mjs           # runs inside the installed VS Code, both modes (proposed and stable)
-npm run package                         # release/ with .vsix, installer, hook, README
+npm run package                         # release/ with .vsix, installer, hook, README, install.sh, bundle .tar.gz
 ```
 
 Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit tests do not catch VS Code timing and event-order problems; most real bugs so far were found there. It takes about 2 minutes. Add an integration test for every controller bug you fix (see the "review finding" tests in `test/integration/suite.cjs`).
@@ -16,12 +16,17 @@ Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit
 
 - Never run the installer, uninstaller or hook against the real home folder. The Bash path of the hook runs Git: point it only at temp repositories, and keep the `.git` byte-for-byte checks in `test/hookBash.test.ts` passing (the hook must never write the user's repository). Set `CLAUDE_REVIEW_HOME` (store) and `CLAUDE_REVIEW_INSTALL_HOME` (installer paths) to a temp folder. A VS Code launched without `CLAUDE_REVIEW_HOME` creates `~/.claude-review/` for real.
 - Do not edit the user's `argv.json` or `~/.claude/settings.json` unless they ask.
+- Never run `install.sh` for real either. `test/installSh.test.ts` shows how: `CLAUDE_REVIEW_INSTALL_HOME`, a fake `code` first on `PATH`, and `file://` URLs in `CLAUDE_REVIEW_API_URL` and `CLAUDE_REVIEW_DOWNLOAD_URL`.
 
 ## Must stay in sync
 
 - `keyForPath`, `realPath` (dangling symlinks, Windows drive-letter case), `readReviewable` and `reviewableText` (2 MB limit, NUL check, fatal UTF-8, BOM dropped) exist in both `hook/hook.js` and `src/store/store.ts`. A mismatch silently splits one file into two reviews.
 - Event kinds and file names (`<ts>-<key>-pre|post.json`, `<ts>-<id>-bash-pre|bash-post|bash-too-many.json`) and `config.json` (`{ bash: { enabled, maxFiles } }`) are written by the hook or the extension and read by the other.
 - `contentHashNormalized` (hook) must equal `normalizedHash` (store.ts): SHA-256 with every line ending as `\n`.
+- The repository `BE-Code/Better-Claude-Code-Review` is named in `install.sh`, `src/update/updateChecker.ts` (`REPO`) and both READMEs.
+- The release bundle `claude-review-<version>.tar.gz`, holding a `claude-review-<version>/` folder, is made by `scripts/package.mjs`, uploaded by `.github/workflows/release.yml` and downloaded by `install.sh`.
+- The tag rule `vMAJOR.MINOR.PATCH[-pre]` is in `install.sh` and `TAG_RE` (`updateChecker.ts`); the tag goes into a shell command, so keep both strict.
+- The update result file (`--result-file`, `CLAUDE_REVIEW_UPDATE_RESULT`): `{ ok, version, argvChanged, restartNeeded, error }`, written by `install.js` (or `install.sh` on an early failure) and read by `src/update/updates.ts`.
 - Hook event timestamps are `performance.timeOrigin + performance.now()` in microseconds. An earlier `hrtime`-based version was not monotonic and sorted post before pre.
 
 ## VS Code behaviour the code relies on (1.151, checked in its source or by tests)

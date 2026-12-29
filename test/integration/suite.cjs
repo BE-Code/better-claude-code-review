@@ -772,6 +772,122 @@ test('Bash: settings reach the hook; too many files shows a warning; capture can
   await waitFor('config.json enabled again', () => readConfig().bash.enabled === true);
 });
 
+test('Updates: the check reads the latest release, coordinates through globalState, fails silently, and runs from the command', async () => {
+  const http = require('http');
+  const requests = [];
+  let answer = { status: 200, headers: {}, body: JSON.stringify({ tag_name: 'v99.0.0', draft: false, prerelease: false }) };
+  const server = http.createServer((req, res) => {
+    requests.push({ url: req.url, accept: req.headers.accept, ua: req.headers['user-agent'] });
+    res.writeHead(answer.status, { 'content-type': 'application/json', ...answer.headers });
+    res.end(answer.body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  process.env.CLAUDE_REVIEW_UPDATE_API = `http://127.0.0.1:${server.address().port}/repos/o/r/releases/latest`;
+  const checker = api.updates.checker;
+  const state = checker.deps.state;
+  const realUi = checker.deps.ui;
+  const realRun = checker.deps.runUpdate;
+  const calls = [];
+  let choice;
+  checker.deps.ui = {
+    offerUpdate: async (v) => {
+      calls.push(`offer ${v}`);
+      return choice;
+    },
+    upToDate: async (v) => void calls.push(`upToDate ${v}`),
+    needsReload: async (v) => void calls.push(`needsReload ${v}`),
+    checkFailed: async (r) => void calls.push(`failed ${r}`),
+  };
+  checker.deps.runUpdate = async (v) => void calls.push(`run ${v}`);
+  const LAST = 'claudeReview.update.lastCheckTime';
+  const longAgo = () => state.update(LAST, Date.now() - 2 * 60 * 60 * 1000);
+  const config = vscode.workspace.getConfiguration('claudeReview');
+  try {
+    // The command checks at once and offers the newer version; Skip is remembered in globalState.
+    choice = 'skip';
+    await vscode.commands.executeCommand('claudeReview.checkForUpdates');
+    assert.deepStrictEqual(calls, ['offer 99.0.0']);
+    assert.strictEqual(state.get('claudeReview.update.skippedVersion'), '99.0.0');
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0].url, '/repos/o/r/releases/latest');
+    assert.strictEqual(requests[0].accept, 'application/vnd.github+json');
+    assert.match(requests[0].ua, /^claude-review-vscode\/\d+\.\d+\.\d+/);
+
+    // A scheduled check right after is skipped without a request; an hour later it runs, and respects the skip.
+    assert.strictEqual((await checker.check(false)).outcome, 'recent');
+    assert.strictEqual(requests.length, 1);
+    await longAgo();
+    assert.strictEqual((await checker.check(false)).outcome, 'skipped');
+    assert.strictEqual(requests.length, 2);
+
+    // Failures: silent when scheduled, reported when asked for.
+    answer = { status: 403, headers: { 'x-ratelimit-reset': `${Math.floor(Date.now() / 1000) + 600}` }, body: '{"message":"API rate limit exceeded"}' };
+    await longAgo();
+    assert.strictEqual((await checker.check(false)).outcome, 'failed');
+    assert.strictEqual(calls.length, 1);
+    await vscode.commands.executeCommand('claudeReview.checkForUpdates');
+    assert.match(calls[1], /^failed GitHub answered HTTP 403 \(rate limited until /);
+    answer = { status: 200, headers: {}, body: '<html>' };
+    assert.strictEqual((await checker.check(true)).outcome, 'failed');
+    assert.match(calls[2], /not JSON/);
+
+    // Up to date: said only when asked.
+    const current = vscode.extensions.getExtension(EXT_ID).packageJSON.version;
+    answer = { status: 200, headers: {}, body: JSON.stringify({ tag_name: `v${current}` }) };
+    await vscode.commands.executeCommand('claudeReview.checkForUpdates');
+    assert.strictEqual(calls[3], `upToDate ${current}`);
+
+    // The setting turns scheduled checks off, not the command.
+    await config.update('checkForUpdates', false, vscode.ConfigurationTarget.Global);
+    await longAgo();
+    assert.strictEqual((await checker.check(false)).outcome, 'disabled');
+    assert.strictEqual((await checker.check(true)).outcome, 'upToDate');
+  } finally {
+    checker.deps.ui = realUi;
+    checker.deps.runUpdate = realRun;
+    delete process.env.CLAUDE_REVIEW_UPDATE_API;
+    await config.update('checkForUpdates', undefined, vscode.ConfigurationTarget.Global);
+    server.close();
+  }
+});
+
+test('Updates: Update now waits for the installer in a terminal, then records the installed version', async () => {
+  const state = api.updates.checker.deps.state;
+  const notes = [];
+  const notify = {
+    installed: async (v, restart) => void notes.push(`installed ${v} restart=${restart}`),
+    failed: async (v) => void notes.push(`failed ${v}`),
+  };
+  // Stand-ins for install.sh: they get the result file through the terminal's environment, as install.js does.
+  const ok = `printf '{"ok":true,"version":"98.0.0","argvChanged":false,"restartNeeded":false}' > "$CLAUDE_REVIEW_UPDATE_RESULT"`;
+  const okRestart = `printf '{"ok":true,"version":"98.0.1","argvChanged":true,"restartNeeded":true}' > "$CLAUDE_REVIEW_UPDATE_RESULT"`;
+  const bad = `printf '{"ok":false,"error":"boom"}' > "$CLAUDE_REVIEW_UPDATE_RESULT"`;
+  try {
+    assert.strictEqual(await api.updates.runInTerminal('98.0.0', ok, notify), 'installed');
+    assert.strictEqual(state.get('claudeReview.update.installedVersion'), '98.0.0');
+    assert.strictEqual(api.updates.checker.awaitingReload(), '98.0.0');
+    assert.strictEqual(await api.updates.runInTerminal('98.0.1', okRestart, notify), 'installed');
+    assert.strictEqual(await api.updates.runInTerminal('98.0.2', bad, notify), 'failed');
+    assert.deepStrictEqual(notes, ['installed 98.0.0 restart=false', 'installed 98.0.1 restart=true', 'failed 98.0.2']);
+    // A terminal closed before the installer reports back ends the wait quietly.
+    const before = new Set(vscode.window.terminals);
+    const run = api.updates.runInTerminal('98.0.3', 'sleep 30', notify);
+    let mine;
+    await waitFor('update terminal', () => (mine = vscode.window.terminals.find((t) => !before.has(t))));
+    await sleep(1500);
+    mine.dispose();
+    assert.strictEqual(await run, 'closed');
+    assert.strictEqual(notes.length, 3);
+    // A command that ends without writing the result (curl failed, bash ran nothing) is a failure.
+    assert.strictEqual(await api.updates.runInTerminal('98.0.4', 'true', notify), 'failed');
+    assert.deepStrictEqual(notes.slice(3), ['failed 98.0.4']);
+  } finally {
+    await state.update('claudeReview.update.installedVersion', undefined);
+    await state.update('claudeReview.update.installedTime', undefined);
+    for (const t of vscode.window.terminals) if (t.name.endsWith(' Update')) t.dispose();
+  }
+});
+
 // Keeps every pending change, so it stays last.
 test('floating bar on a file without changes: Review Next File and Keep All Changes', async () => {
   fs.writeFileSync(file('plain.txt'), lines('nothing', 'here'));
