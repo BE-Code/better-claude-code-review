@@ -159,6 +159,11 @@
         "command": "claudeReview.goToChange",
         "title": "Go to Change",
         "category": "Claude Review"
+      },
+      {
+        "command": "claudeReview.checkForUpdates",
+        "title": "Check for Updates",
+        "category": "Claude Review"
       }
     ],
     "menus": {
@@ -436,6 +441,12 @@
           "type": "boolean",
           "default": false,
           "description": "Show the review baseline as a quick diff in the gutter (proposed API). Interacts with Git's own gutter markers."
+        },
+        "claudeReview.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Check GitHub for a newer release when VS Code starts and every hour, and offer to install it. Run **Claude Review: Check for Updates** to check at any time."
         },
         "claudeReview.useInsets": {
           "type": "boolean",

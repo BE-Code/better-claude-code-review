@@ -108,14 +108,23 @@ describe('Claude settings editing', () => {
   });
 });
 
+/** A folder with a fake `code` command that only records its arguments, so tests never touch the real VS Code. */
+function fakeCodeBin(): { bin: string; log: string } {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-fakebin-'));
+  const log = path.join(bin, 'code.log');
+  fs.writeFileSync(path.join(bin, 'code'), `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 });
+  return { bin, log };
+}
+
 describe('install.js --dry-run', () => {
   it('changes nothing and reports what it would do', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-inst-'));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-pkg-'));
+    const fake = fakeCodeBin();
     fs.writeFileSync(path.join(dir, 'claude-review-0.1.0.vsix'), 'stub');
     fs.copyFileSync(path.resolve(__dirname, '../hook/hook.js'), path.join(dir, 'hook.js'));
     const res = spawnSync(process.execPath, [path.resolve(__dirname, '../scripts/install.js'), '--dry-run', '--vsix', path.join(dir, 'claude-review-0.1.0.vsix')], {
-      env: { ...process.env, CLAUDE_REVIEW_INSTALL_HOME: home },
+      env: { ...process.env, CLAUDE_REVIEW_INSTALL_HOME: home, PATH: `${fake.bin}${path.delimiter}${process.env.PATH}` },
       encoding: 'utf8',
     });
     expect(res.stderr).toBe('');
@@ -123,6 +132,148 @@ describe('install.js --dry-run', () => {
     expect(res.stdout).toMatch(/Dry run: nothing was changed/);
     expect(res.stdout).toMatch(/enable-proposed-api/);
     expect(fs.readdirSync(home)).toEqual([]);
+    expect(fs.existsSync(fake.log)).toBe(false);
+  });
+});
+
+describe('updates: re-running the installer converges', () => {
+  it('argv.json: lists the extension exactly once, keeps other entries and comments', () => {
+    const twice = `{
+	// mine
+	"enable-proposed-api": ["${lib.EXTENSION_ID}", "other.ext", /* why */ "${lib.EXTENSION_ID}"],
+	"locale": "en"
+}`;
+    const a = lib.addProposedApi(twice);
+    expect(a.changed).toBe(true);
+    expect(parse(a.text)['enable-proposed-api']).toEqual([lib.EXTENSION_ID, 'other.ext']);
+    expect(a.text).toContain('// mine');
+    expect(parse(a.text).locale).toBe('en');
+    expect(lib.addProposedApi(a.text).changed).toBe(false);
+
+    // A single string (not a list) is kept as the first entry.
+    const str = lib.addProposedApi('{ "enable-proposed-api": "other.ext" }');
+    expect(parse(str.text)['enable-proposed-api']).toEqual(['other.ext', lib.EXTENSION_ID]);
+    expect(parse(lib.addProposedApi('{ "enable-proposed-api": null }').text)['enable-proposed-api']).toEqual([lib.EXTENSION_ID]);
+    expect(() => lib.addProposedApi('[]')).toThrow(/not a JSON object/);
+  });
+
+  it('settings: removes duplicates and entries an older version wrote on other events, once', () => {
+    const old = 'node "/h/.claude-review/bin/hook.js"';
+    const text = `{
+  // keep me
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard" }] },
+      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "${old.replace(/"/g, '\\"')} pre" }] },
+      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "${old.replace(/"/g, '\\"')} pre" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit", "hooks": [{ "type": "command", "command": "fmt" }, { "type": "command", "command": "${old.replace(/"/g, '\\"')} post" }] }
+    ],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "${old.replace(/"/g, '\\"')} stop" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "say hi" }] }]
+  }
+}
+`;
+    const a = lib.addHooks(text, cmds);
+    expect(a.changed).toBe(true);
+    const v = parse(a.text);
+    expect(a.text).toContain('// keep me');
+    expect(v.hooks.PreToolUse).toEqual([
+      { matcher: 'Bash', hooks: [{ type: 'command', command: 'guard' }] },
+      { matcher: lib.HOOK_MATCHER, hooks: [{ type: 'command', command: cmds.pre }] },
+    ]);
+    expect(v.hooks.PostToolUse).toEqual([
+      { matcher: 'Edit', hooks: [{ type: 'command', command: 'fmt' }] },
+      { matcher: lib.HOOK_MATCHER, hooks: [{ type: 'command', command: cmds.post }] },
+    ]);
+    expect(v.hooks.PostToolUseFailure).toEqual([{ matcher: lib.FAILURE_MATCHER, hooks: [{ type: 'command', command: cmds.post }] }]);
+    expect(v.hooks.Stop).toBeUndefined();
+    expect(v.hooks.Notification).toEqual([{ hooks: [{ type: 'command', command: 'say hi' }] }]);
+    expect(lib.ourHooksUpToDate(v, cmds)).toBe(true);
+    const b = lib.addHooks(a.text, cmds);
+    expect(b.changed).toBe(false);
+    expect(b.text).toBe(a.text);
+  });
+
+  it('settings: a changed matcher is updated', () => {
+    const a = lib.addHooks('', cmds).text;
+    const edited = a.replace(`"matcher": "${lib.HOOK_MATCHER}"`, '"matcher": "Edit|Write"');
+    expect(edited).not.toBe(a);
+    const b = lib.addHooks(edited, cmds);
+    expect(b.changed).toBe(true);
+    expect(parse(b.text)).toEqual(parse(a));
+  });
+
+  it('replaceDirFiles: installs the new files and removes stale ones', () => {
+    const src = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-src-'));
+    const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cr-bin-')), 'bin');
+    fs.writeFileSync(path.join(src, 'hook.js'), 'new hook');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'hook.js'), 'old hook');
+    fs.writeFileSync(path.join(dir, 'helper-v1.js'), 'stale');
+    fs.mkdirSync(path.join(dir, 'old-folder'));
+    expect(lib.replaceDirFiles(dir, { 'hook.js': path.join(src, 'hook.js') }).sort()).toEqual(['helper-v1.js', 'old-folder']);
+    expect(fs.readdirSync(dir)).toEqual(['hook.js']);
+    expect(fs.readFileSync(path.join(dir, 'hook.js'), 'utf8')).toBe('new hook');
+  });
+
+  it('review finding: replacing our entry keeps comments next to the user\'s hooks', () => {
+    const stale = (phase: string) => JSON.stringify(`/old/node "/h/.claude-review/bin/hook.js" ${phase}`);
+    const text = `{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Edit", "hooks": [{ "type": "command", "command": ${stale('pre')} }] },
+      // run prettier after edits
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard" }] }, // trailing note
+      { "matcher": "Edit", "hooks": [{ "type": "command", "command": ${stale('pre')} }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "log" }] }, // after log
+      { "matcher": "Edit", "hooks": [{ "type": "command", "command": ${stale('post')} }] },
+    ]
+  }
+}
+`;
+    const a = lib.addHooks(text, cmds);
+    for (const c of ['// run prettier after edits', '// trailing note', '// after log']) expect(a.text).toContain(c);
+    const v = parse(a.text);
+    expect(v.hooks.PreToolUse.map((g: { matcher: string }) => g.matcher)).toEqual(['Bash', lib.HOOK_MATCHER]);
+    expect(v.hooks.PostToolUse.map((g: { matcher: string }) => g.matcher)).toEqual(['Bash', lib.HOOK_MATCHER]);
+    const r = lib.removeHooks(a.text);
+    for (const c of ['// run prettier after edits', '// trailing note', '// after log']) expect(r.text).toContain(c);
+    expect(parse(r.text).hooks.PreToolUse).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard' }] }]);
+  });
+
+  it('review finding: settings shapes the editor cannot handle get a clear error, and nothing is written', () => {
+    expect(() => lib.addHooks('{ "hooks": null }', cmds)).toThrow(/"hooks" in settings.json is not an object/);
+    expect(() => lib.addHooks('{ "hooks": [] }', cmds)).toThrow(/"hooks" in settings.json is not an object/);
+    expect(() => lib.addHooks('{ "hooks": {}, "hooks": { "Stop": [] } }', cmds)).toThrow(/"hooks" more than once/);
+    expect(() => lib.addHooks('{ "hooks": { "PostToolUse": {} } }', cmds)).toThrow(/"hooks.PostToolUse" in settings.json is not a list/);
+  });
+
+  it('review finding: replaceDirFiles refuses a symlinked folder and leaves another run\'s temporary files', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-bin-'));
+    const src = path.join(base, 'hook.js');
+    fs.writeFileSync(src, 'hook');
+    const elsewhere = path.join(base, 'my-bin');
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, 'precious'), 'keep');
+    fs.symlinkSync(elsewhere, path.join(base, 'bin'));
+    expect(() => lib.replaceDirFiles(path.join(base, 'bin'), { 'hook.js': src })).toThrow(/not a folder/);
+    expect(fs.readdirSync(elsewhere)).toEqual(['precious']);
+
+    const dir = path.join(base, 'real-bin');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, '.hook.js.4242.tmp'), 'another run');
+    lib.replaceDirFiles(dir, { 'hook.js': src });
+    expect(fs.readdirSync(dir).sort()).toEqual(['.hook.js.4242.tmp', 'hook.js']);
+  });
+
+  it('reads the version from the package name', () => {
+    expect(lib.vsixVersion('/x/claude-review-1.2.0.vsix')).toBe('1.2.0');
+    expect(lib.vsixVersion('claude-review-2.0.0-beta.1.vsix')).toBe('2.0.0-beta.1');
+    expect(lib.vsixVersion('thing.vsix')).toBeUndefined();
   });
 });
 

@@ -6,26 +6,40 @@ Tested with VS Code 1.151.0 on macOS (arm64). The extension uses VS Code propose
 
 ## Install
 
-1. Quit VS Code fully (every window).
-2. In this folder, run:
+On macOS or Linux, in a terminal:
 
-   ```sh
-   node install.js
-   ```
+```sh
+curl -fsSL https://github.com/BE-Code/Better-Claude-Code-Review/releases/latest/download/install.sh | bash
+```
 
-   Options: `--insiders` for VS Code Insiders, `--dry-run` to print the changes without making them, `--yes` to skip questions.
+It needs `curl`, `tar`, Node.js 18 or later, and VS Code's `code` command (Command Palette: **Shell Command: Install 'code' command in PATH**). Add options after `bash -s --`:
 
-3. Start VS Code, then run **Claude Review: Show Diagnostics** from the Command Palette. It should say `Proposed APIs enabled: true`.
+- a version, to install that one instead of the latest: `| bash -s -- v1.2.0`
+- `--insiders` for VS Code Insiders, `--dry-run` to print the changes without making them, `--yes` to skip questions
+
+At the end it says whether VS Code needs a full restart (quit every window, then open it again) or only a window reload. A first install needs the full restart. Then run **Claude Review: Show Diagnostics** from the Command Palette. It should say `Proposed APIs enabled: true`.
+
+On Windows, or without `curl`, download `claude-review-X.Y.Z.tar.gz` from the [releases page](https://github.com/BE-Code/Better-Claude-Code-Review/releases), unpack it, quit VS Code, and run `node install.js` in that folder (same options).
 
 The installer:
 
-- copies `hook.js` to `~/.claude-review/bin/` and creates `~/.claude-review/store/`
+- puts `hook.js` and `uninstall.js` in `~/.claude-review/bin/` (replacing what an earlier version put there) and creates `~/.claude-review/store/`
 - installs the extension with `code --install-extension`
-- adds the extension to `enable-proposed-api` in `~/.vscode/argv.json`
-- adds three hooks to `~/.claude/settings.json` (before and after each file edit or terminal command, and after a command that fails), so they apply in every project
+- makes `enable-proposed-api` in `~/.vscode/argv.json` list the extension once, keeping your other entries and comments
+- adds three hooks to `~/.claude/settings.json` (before and after each file edit or terminal command, and after a command that fails), so they apply in every project. It finds its own entries by the path of `hook.js`, updates them, and leaves your other hooks alone.
 - backs up each file it edits as `argv.json.bak` and `settings.json.bak`
 
-Running it twice is safe.
+Running it again is safe, and is also how you update.
+
+## Updates
+
+The extension checks GitHub for a newer release when VS Code starts and then every hour (one check an hour across all windows). When there is one, it asks once:
+
+- **Update now** runs the install command for that version in a terminal, so you can see what it does, then offers to reload the window (or tells you to restart VS Code fully, if `argv.json` had to change).
+- **Later** asks again in 24 hours.
+- **Skip this version** stays quiet until a newer version comes out.
+
+A failed check (offline, GitHub rate limit) is silent and tried again an hour later. Run **Claude Review: Check for Updates** to check at any time. To turn the automatic checks off, set `claudeReview.checkForUpdates` to false.
 
 ## Use
 
@@ -76,6 +90,7 @@ In a file under review, Alt+F5 replaces VS Code's next/previous change for Git. 
 - `claudeReview.saveBeforeClaudeEdits` (off): save a file with unsaved changes when Claude is about to edit it.
 - `claudeReview.captureBashEdits` (on): capture files changed by Claude's terminal commands. Applies to Claude Code in every project on this computer.
 - `claudeReview.maxBashFiles` (100): when one command changes more files than this, they are not added to the review.
+- `claudeReview.checkForUpdates` (on): check for a newer release on startup and every hour.
 
 To change the highlight colours, set `claudeReview.addedLineBackground` and `claudeReview.removedLineBackground` under `workbench.colorCustomizations` in your settings. Use a colour with some transparency, such as `#2ea04340`, so the selection still shows through.
 
@@ -98,7 +113,7 @@ To change the highlight colours, set `claudeReview.addedLineBackground` and `cla
 Quit VS Code, then run:
 
 ```sh
-node uninstall.js
+node ~/.claude-review/bin/uninstall.js
 ```
 
-It removes the hooks, the `argv.json` entry and the extension, then asks before deleting `~/.claude-review/`, which may hold reviews you have not finished.
+(or `node uninstall.js` in an unpacked release folder). It removes the hooks, the `argv.json` entry and the extension, then asks before deleting `~/.claude-review/`, which may hold reviews you have not finished.

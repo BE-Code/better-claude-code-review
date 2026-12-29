@@ -89,21 +89,70 @@ function editJson(text, file, fn) {
   return { text: bom + out, changed: true };
 }
 
-/** Cut an array element or object property node out of `text`, with its comma. */
+/** The index of the comma after `pos`, past whitespace only, or -1. */
+function commaAfter(text, pos) {
+  let j = pos;
+  while (j < text.length && /\s/.test(text[j])) j++;
+  return text[j] === ',' ? j : -1;
+}
+
+/** The start of the line `offset` is on, when only spaces and tabs come before it there; else -1. */
+function lineStartIfAlone(text, offset) {
+  let k = offset;
+  while (k > 0 && (text[k - 1] === ' ' || text[k - 1] === '\t')) k--;
+  return k === 0 || text[k - 1] === '\n' ? k : -1;
+}
+
+/** Cut `node` and the comma after it (at `comma`), and its whole line when nothing else is on it. */
+function cutWithOwnComma(text, node, comma) {
+  let start = node.offset;
+  let end = comma + 1;
+  while (end < text.length && (text[end] === ' ' || text[end] === '\t')) end++;
+  const ls = lineStartIfAlone(text, node.offset);
+  if (ls >= 0) {
+    const eol = text[end] === '\n' ? 1 : text[end] === '\r' && text[end + 1] === '\n' ? 2 : 0;
+    if (eol) {
+      start = ls;
+      end += eol;
+    }
+  }
+  return text.slice(0, start) + text.slice(end);
+}
+
+/**
+ * Cut an array element or object property node out of `text`, with one comma.
+ * Comments next to other nodes stay: only our node, our comma, and the line we
+ * were alone on go.
+ */
 function removeNode(text, node) {
   const siblings = node.parent.children;
   const i = siblings.indexOf(node);
+  const nodeEnd = node.offset + node.length;
   let start;
   let end;
   if (i < siblings.length - 1) {
-    // Up to the next sibling: takes our comma and the space before the next one.
+    const comma = commaAfter(text, nodeEnd);
+    if (comma >= 0) return cutWithOwnComma(text, node, comma);
+    // A comment between us and our comma: up to the next sibling (the comment goes too).
     start = node.offset;
     end = siblings[i + 1].offset;
   } else if (i > 0) {
-    // Last of several: from the end of the previous sibling, taking the comma before us.
+    // Last of several. With a trailing comma, cut ours and leave the one before as the trailing comma.
+    const trailing = commaAfter(text, nodeEnd);
+    if (trailing >= 0) return cutWithOwnComma(text, node, trailing);
     const prev = siblings[i - 1];
-    start = prev.offset + prev.length;
-    end = node.offset + node.length;
+    const comma = commaAfter(text, prev.offset + prev.length);
+    const ls = lineStartIfAlone(text, node.offset);
+    if (comma >= 0 && ls > comma) {
+      // Alone on our line: cut from the line break before it, so a comment after the comma stays. Then the comma.
+      let from = ls - 1;
+      if (from > comma + 1 && text[from - 1] === '\r') from--;
+      const out = text.slice(0, from) + text.slice(nodeEnd);
+      return out.slice(0, comma) + out.slice(comma + 1);
+    }
+    // Same line as the previous sibling (or a comment before the comma): from the end of the previous sibling.
+    start = comma >= 0 ? comma : prev.offset + prev.length;
+    end = nodeEnd;
   } else {
     // Only child: the node plus a trailing comma after it, if any.
     start = node.offset;
@@ -115,17 +164,36 @@ function removeNode(text, node) {
   return text.slice(0, start) + text.slice(end);
 }
 
-/** Add the extension to argv.json's enable-proposed-api list. Returns { text, changed }. */
+/**
+ * Make argv.json's enable-proposed-api a list that holds the extension exactly
+ * once, keeping every other entry and all comments. A value that is not a list
+ * becomes one (a lone string is kept as its first entry). Returns { text, changed }.
+ */
 function addProposedApi(text, id = EXTENSION_ID, file = 'argv.json') {
   return editJson(text, file, (body) => {
-    const source = body.trim() ? body : '{}\n';
-    const value = parseOrThrow(source, file) || {};
+    let out = body.trim() ? body : '{}\n';
+    const value = parseOrThrow(out, file);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`${file} is not a JSON object. Fix it and run again.`);
+    }
     const list = value['enable-proposed-api'];
-    if (Array.isArray(list) && list.includes(id)) return undefined;
-    const edits = Array.isArray(list)
-      ? modify(source, ['enable-proposed-api', list.length], id, { ...FORMAT, isArrayInsertion: true })
-      : modify(source, ['enable-proposed-api'], [id], FORMAT);
-    return applyEdits(source, edits);
+    if (!Array.isArray(list)) {
+      const entries = typeof list === 'string' && list !== id ? [list, id] : [id];
+      return applyEdits(out, modify(out, ['enable-proposed-api'], entries, FORMAT));
+    }
+    const count = list.filter((x) => x === id).length;
+    if (count === 1) return undefined;
+    if (count === 0) {
+      return applyEdits(out, modify(out, ['enable-proposed-api', list.length], id, { ...FORMAT, isArrayInsertion: true }));
+    }
+    // Listed more than once: cut every copy after the first, last first.
+    for (;;) {
+      const arr = findNodeAtLocation(parseTree(out, [], { allowTrailingComma: true }), ['enable-proposed-api']);
+      const copies = (arr.children || []).filter((c) => c.type === 'string' && c.value === id);
+      if (copies.length <= 1) break;
+      out = removeNode(out, copies[copies.length - 1]);
+    }
+    return out;
   });
 }
 
@@ -183,75 +251,129 @@ function findOurHooks(value, event) {
   return out;
 }
 
+/** Every hook event in the parsed settings, ours or not (an older version may have used other events). */
+function hookEventsIn(value) {
+  return value && value.hooks && typeof value.hooks === 'object' && !Array.isArray(value.hooks) ? Object.keys(value.hooks) : [];
+}
+
 /**
- * Add the PreToolUse, PostToolUse and PostToolUseFailure hooks to Claude
- * Code's settings.json, merging into any existing hooks. If our hook is
- * already there it is left in place, but its command is updated when it
- * differs (for example, the node path it used is gone). Running twice is safe.
+ * Are our hooks exactly what this version installs? One entry per event in
+ * HOOK_EVENTS, with the right command and matcher, and none anywhere else.
+ */
+function ourHooksUpToDate(value, commands) {
+  const wanted = new Map(HOOK_EVENTS.map(([event, phase, matcher]) => [event, { command: commands[phase], matcher }]));
+  for (const event of new Set([...hookEventsIn(value), ...wanted.keys()])) {
+    const ours = findOurHooks(value, event);
+    const want = wanted.get(event);
+    if (!want) {
+      if (ours.length) return false;
+      continue;
+    }
+    if (ours.length !== 1) return false;
+    const [o] = ours;
+    if (o.command !== want.command) return false;
+    const group = value.hooks[event][o.group];
+    if (group.matcher !== want.matcher) return false;
+    const hook = group.hooks[o.hook];
+    if (hook.type !== 'command') return false;
+  }
+  return true;
+}
+
+/**
+ * Refuse shapes the edits below cannot handle, with a message the user can act
+ * on: "hooks" twice (the parser keeps the last, the editor finds the first),
+ * or "hooks" or one of our events that is not an object or list.
+ */
+function checkHooksShape(text, value, file) {
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  const hooksProps = (tree && tree.children ? tree.children : []).filter((c) => c.children && c.children[0].value === 'hooks');
+  if (hooksProps.length > 1) throw new Error(`${file} has "hooks" more than once. Merge them into one and run again.`);
+  if (!('hooks' in value)) return;
+  const hooks = value.hooks;
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
+    throw new Error(`"hooks" in ${file} is not an object. Fix it (or remove it) and run again.`);
+  }
+  for (const [event] of HOOK_EVENTS) {
+    if (event in hooks && !Array.isArray(hooks[event])) {
+      throw new Error(`"hooks.${event}" in ${file} is not a list. Fix it (or remove it) and run again.`);
+    }
+  }
+}
+
+/**
+ * Add or update the PreToolUse, PostToolUse and PostToolUseFailure hooks in
+ * Claude Code's settings.json, next to any other hooks. Our entries are found
+ * by their command (the path of our installed hook.js). When they are already
+ * exactly right nothing changes; otherwise every entry of ours is removed (from
+ * any event, including duplicates and ones an older version wrote) and the
+ * current ones are added. Other hooks and comments stay. Running twice is safe.
  */
 function addHooks(text, commands, file = 'settings.json') {
   return editJson(text, file, (body) => {
     let out = body.trim() ? body : '{}\n';
-    let changed = false;
+    const start = parseOrThrow(out, file);
+    if (!start || typeof start !== 'object' || Array.isArray(start)) {
+      throw new Error(`${file} is not a JSON object. Fix it and run again.`);
+    }
+    checkHooksShape(out, start, file);
+    if (ourHooksUpToDate(start, commands)) return undefined;
+    out = removeOurHooks(out, file);
     for (const [event, phase, matcher] of HOOK_EVENTS) {
-      const command = commands[phase];
       const value = parseOrThrow(out, file) || {};
-      const ours = findOurHooks(value, event);
-      if (ours.length) {
-        const first = ours[0];
-        if (first.command !== command) {
-          out = applyEdits(out, modify(out, ['hooks', event, first.group, 'hooks', first.hook, 'command'], command, FORMAT));
-          changed = true;
-        }
-        continue;
-      }
       const groups = value.hooks && Array.isArray(value.hooks[event]) ? value.hooks[event] : undefined;
-      const entry = { matcher, hooks: [{ type: 'command', command }] };
+      const entry = { matcher, hooks: [{ type: 'command', command: commands[phase] }] };
       const edits = groups
         ? modify(out, ['hooks', event, groups.length], entry, { ...FORMAT, isArrayInsertion: true })
         : modify(out, ['hooks', event], [entry], FORMAT);
       out = applyEdits(out, edits);
-      changed = true;
     }
-    return changed ? out : undefined;
+    return out;
   });
 }
 
 /**
- * Remove our hooks. Drops a matcher group if only our hook was in it, and the
- * event if we emptied its list. Everything else, comments included, stays.
+ * Cut every hook of ours out of `body` (already parsed once by the caller),
+ * from any event. Drops a matcher group if only our hook was in it, an event
+ * if we emptied its list, and "hooks" if we emptied it.
  */
+function removeOurHooks(body, file) {
+  let out = body;
+  let changed = false;
+  for (const event of hookEventsIn(parseOrThrow(out, file))) {
+    let touched = false;
+    // Remove one node at a time, re-parsing in between, last first.
+    for (;;) {
+      const ours = findOurHooks(parseOrThrow(out, file), event);
+      if (!ours.length) break;
+      const target = ours[ours.length - 1];
+      const tree = parseTree(out, [], { allowTrailingComma: true });
+      const hooksArr = findNodeAtLocation(tree, ['hooks', event, target.group, 'hooks']);
+      const node = hooksArr.children.length === 1
+        ? findNodeAtLocation(tree, ['hooks', event, target.group])
+        : hooksArr.children[target.hook];
+      out = removeNode(out, node);
+      changed = touched = true;
+    }
+    if (touched) {
+      const arr = findNodeAtLocation(parseTree(out, [], { allowTrailingComma: true }), ['hooks', event]);
+      if (arr && arr.type === 'array' && (arr.children || []).length === 0) out = removeNode(out, arr.parent);
+    }
+  }
+  if (changed) {
+    const hooks = findNodeAtLocation(parseTree(out, [], { allowTrailingComma: true }), ['hooks']);
+    if (hooks && hooks.type === 'object' && (hooks.children || []).length === 0) out = removeNode(out, hooks.parent);
+  }
+  return out;
+}
+
+/** Remove our hooks (see removeOurHooks). Everything else, comments included, stays. */
 function removeHooks(text, file = 'settings.json') {
   if (!text.trim()) return { text, changed: false };
   return editJson(text, file, (body) => {
     parseOrThrow(body, file);
-    let out = body;
-    let changed = false;
-    for (const [event] of HOOK_EVENTS) {
-      let touched = false;
-      // Remove one node at a time, re-parsing in between, last first.
-      for (;;) {
-        const ours = findOurHooks(parseOrThrow(out, file), event);
-        if (!ours.length) break;
-        const target = ours[ours.length - 1];
-        const tree = parseTree(out, [], { allowTrailingComma: true });
-        const hooksArr = findNodeAtLocation(tree, ['hooks', event, target.group, 'hooks']);
-        const node = hooksArr.children.length === 1
-          ? findNodeAtLocation(tree, ['hooks', event, target.group])
-          : hooksArr.children[target.hook];
-        out = removeNode(out, node);
-        changed = touched = true;
-      }
-      if (touched) {
-        const arr = findNodeAtLocation(parseTree(out, [], { allowTrailingComma: true }), ['hooks', event]);
-        if (arr && arr.type === 'array' && (arr.children || []).length === 0) out = removeNode(out, arr.parent);
-      }
-    }
-    if (changed) {
-      const hooks = findNodeAtLocation(parseTree(out, [], { allowTrailingComma: true }), ['hooks']);
-      if (hooks && hooks.type === 'object' && (hooks.children || []).length === 0) out = removeNode(out, hooks.parent);
-    }
-    return changed ? out : undefined;
+    const out = removeOurHooks(body, file);
+    return out === body ? undefined : out;
   });
 }
 
@@ -376,13 +498,14 @@ async function waitForVsCodeClosed(opts) {
 }
 
 function parseArgs(argv) {
-  const opts = { insiders: false, dryRun: false, yes: false, vsix: undefined };
+  const opts = { insiders: false, dryRun: false, yes: false, vsix: undefined, resultFile: undefined };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--insiders') opts.insiders = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--yes' || a === '-y') opts.yes = true;
     else if (a === '--vsix') opts.vsix = argv[++i];
+    else if (a === '--result-file') opts.resultFile = argv[++i];
     else if (a === '--help' || a === '-h') opts.help = true;
     else throw new Error(`Unknown option ${a}`);
   }
@@ -411,6 +534,45 @@ function writeWithBackup(file, text, opts) {
   return backup;
 }
 
+/**
+ * Make `dir` hold exactly `files` ({ name: source path }). Each file is
+ * written to a temporary name and renamed into place, so a hook that runs
+ * meanwhile sees the old or the new file, never a missing or partial one.
+ * Anything else in `dir` (left by an earlier version) is deleted afterwards.
+ * Returns the names removed.
+ */
+function replaceDirFiles(dir, files) {
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  // Clearing a symlinked folder would delete files somewhere else.
+  if (st && !st.isDirectory()) throw new Error(`${dir} is not a folder (a symlink or a file). Move it away and run again.`);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, source] of Object.entries(files)) {
+    const tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+    fs.copyFileSync(source, tmp);
+    fs.renameSync(tmp, path.join(dir, name));
+  }
+  const removed = [];
+  for (const entry of fs.readdirSync(dir)) {
+    if (Object.prototype.hasOwnProperty.call(files, entry)) continue;
+    // Another installer run's file on its way in.
+    if (/^\..*\.\d+\.tmp$/.test(entry)) continue;
+    fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+    removed.push(entry);
+  }
+  return removed;
+}
+
+/** The version in a package name like claude-review-1.2.0.vsix, or undefined. */
+function vsixVersion(file) {
+  const m = /-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?)\.vsix$/.exec(path.basename(file));
+  return m ? m[1] : undefined;
+}
+
 module.exports = {
   hasProposedApi,
   removeNode,
@@ -435,4 +597,7 @@ module.exports = {
   parseArgs,
   readText,
   writeWithBackup,
+  replaceDirFiles,
+  vsixVersion,
+  ourHooksUpToDate,
 };

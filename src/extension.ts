@@ -14,6 +14,7 @@ import { ReviewDecorations } from './ui/decorations';
 import { DeletedLinesRenderer, StableDeletedLinesRenderer } from './ui/deletedLines';
 import { ReviewStatusBar } from './ui/statusBar';
 import { ReviewTreeProvider } from './ui/treeView';
+import { Updates, registerUpdates, updateDiagnostics } from './update/updates';
 
 const PROPOSED_WARNING_KEY = 'claudeReview.proposedWarningSession';
 
@@ -26,6 +27,8 @@ export interface ClaudeReviewTestApi {
   tree: ReviewTreeProvider;
   /** Warnings shown about Claude's commands, most recent last. */
   bashWarnings: string[];
+  /** Update checks. Tests replace `updates.checker.deps.ui` and call `updates.checker.check()`. */
+  updates: Updates;
 }
 
 export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi {
@@ -166,8 +169,11 @@ export function activate(context: vscode.ExtensionContext): ClaudeReviewTestApi 
   updateContext();
   decorations.renderAll();
 
+  // Checks GitHub for a newer release on startup and hourly (installed extension only).
+  const updates = registerUpdates(context);
+
   if (!caps.proposed) void warnProposedOnce(context);
-  return { controller, caps, insets, tree, bashWarnings };
+  return { controller, caps, insets, tree, bashWarnings, updates };
 }
 
 /** The Bash settings for the hook, from VS Code's. */
@@ -232,6 +238,7 @@ function diagnosticsText(
     `Store: ${controller.store.root}`,
     `Workspace roots: ${controller.workspaceRootCount}`,
     ...bashDiagnostics(controller),
+    ...updateDiagnostics(context),
     `Tracked files in this window: ${tracked.length} (${pending.length} with changes to review)`,
     ...tracked.map((t) => {
       const n = t.model.hunks.length;
