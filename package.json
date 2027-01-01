@@ -1,11 +1,19 @@
 {
   "name": "claude-review",
-  "displayName": "Claude Edit Review",
+  "displayName": "Better Claude Code Review",
   "description": "Review every edit Claude Code makes as inline changes you can keep or undo, per change or per file, without Git.",
   "version": "0.1.0",
   "publisher": "be-code",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "homepage": "https://github.com/BE-Code/Better-Claude-Code-Review#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BE-Code/Better-Claude-Code-Review.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BE-Code/Better-Claude-Code-Review/issues"
+  },
   "engines": {
     "vscode": "^1.150.0"
   },

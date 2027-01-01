@@ -187,7 +187,7 @@ describe('install.sh', () => {
 
     const first = install(home, ['--yes']); // no version: the latest release, from the API
     expect(first.status, first.out).toBe(0);
-    expect(first.out).toContain(`Installing Claude Edit Review v${VERSION}`);
+    expect(first.out).toContain(`Installing Better Claude Code Review v${VERSION}`);
     expect(first.out).toContain('Removed from an earlier version: helper-from-v1.js');
 
     const argvText = fs.readFileSync(argvFile, 'utf8');

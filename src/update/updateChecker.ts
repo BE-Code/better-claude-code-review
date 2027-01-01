@@ -7,7 +7,7 @@
 
 import { compareVersions, parseSemVer, stripV } from './semver';
 
-/** The GitHub repository releases come from. Also in install.sh and the READMEs. */
+/** The GitHub repository releases come from. Also in install.sh, package.json, README.md and docs/. */
 export const REPO = 'BE-Code/Better-Claude-Code-Review';
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 export const RELEASES_PAGE = `https://github.com/${REPO}/releases`;

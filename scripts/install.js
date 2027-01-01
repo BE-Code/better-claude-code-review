@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * Claude Edit Review installer. Also the updater: running it over an earlier
+ * Better Claude Code Review installer. Also the updater: running it over an earlier
  * install leaves the same state as a clean install of this version.
  *
  *   node install.js [--insiders] [--dry-run] [--yes] [--vsix <file>] [--result-file <file>]

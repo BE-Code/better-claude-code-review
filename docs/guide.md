@@ -1,6 +1,8 @@
-# Claude Edit Review
+# User guide
 
-Shows every edit Claude Code makes as inline changes in VS Code. You keep or undo each change, or a whole file at once. Git is not needed, except to capture changes from Claude's terminal commands (see below), and your repository is never changed.
+Everything about installing, using and configuring Better Claude Code Review. For the short version, see the [README](../README.md).
+
+Shows every edit Claude Code makes as inline changes in VS Code. You keep or undo each change, or a whole file at once. Git is not needed, except to capture changes from Claude's terminal commands (see [Terminal commands](#terminal-commands)), and your repository is never changed.
 
 Tested with VS Code 1.151.0 on macOS (arm64). The extension uses VS Code proposed APIs, so a VS Code update can break parts of it. When that happens it falls back to stable features and keeps working.
 
@@ -19,7 +21,11 @@ It needs `curl`, `tar`, Node.js 18 or later, and VS Code's `code` command (Comma
 
 At the end it says whether VS Code needs a full restart (quit every window, then open it again) or only a window reload. A first install needs the full restart. Then run **Claude Review: Show Diagnostics** from the Command Palette. It should say `Proposed APIs enabled: true`.
 
+### Windows and manual install
+
 On Windows, or without `curl`, download `claude-review-X.Y.Z.tar.gz` from the [releases page](https://github.com/BE-Code/Better-Claude-Code-Review/releases), unpack it, quit VS Code, and run `node install.js` in that folder (same options).
+
+### What the installer changes
 
 The installer:
 
@@ -68,7 +74,7 @@ When a command changes more files than the limit, you get a warning and those fi
 
 The `git` command must be on the `PATH` that Claude Code runs its hooks with. **Claude Review: Show Diagnostics** says whether each workspace folder is in a Git repository and lists the last few snapshots with their timings (from `~/.claude-review/hook.log`).
 
-### Keys
+## Keys
 
 These only apply while the cursor is in a file under review.
 
@@ -83,7 +89,7 @@ These only apply while the cursor is in a file under review.
 
 In a file under review, Alt+F5 replaces VS Code's next/previous change for Git. To change any of these, open **Keyboard Shortcuts** (Cmd+K Cmd+S, or Ctrl+K Ctrl+S) and search for "Claude Review".
 
-### Settings
+## Settings
 
 - `claudeReview.useInsets` (on): show removed lines inline. Needs a window reload.
 - `claudeReview.useQuickDiff` (off): also show the review in the gutter's quick diff.
@@ -107,6 +113,14 @@ To change the highlight colours, set `claudeReview.addedLineBackground` and `cla
 - Remote, WSL and dev container setups are not supported.
 - If a file has unsaved changes when Claude edits it, VS Code cannot reload it. You get a warning with a Compare button.
 - Undo saves the file without formatting when it is in the active editor. An Undo for a file in a background tab (from the review list or Undo All Files) leaves it unsaved.
+
+## Troubleshooting
+
+Run **Claude Review: Show Diagnostics** from the Command Palette first. It shows whether the proposed APIs are enabled, whether each workspace folder is in a Git repository, and the last few snapshots of Claude's commands.
+
+- **No toolbar above the changes, only a line of text:** diagnostics should say `Proposed APIs enabled: true`. If it says `false`, quit VS Code fully (every window) and open it again. A window reload is not enough after a first install.
+- **Claude's edits do not show up:** start a new Claude Code session, since one that was open before the install may not use the hooks. Also check that the file is inside the folder open in VS Code.
+- **Changes from a terminal command are missing:** see [Terminal commands](#terminal-commands) and [Limits](#limits).
 
 ## Uninstall
 
