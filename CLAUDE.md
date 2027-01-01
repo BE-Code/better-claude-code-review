@@ -1,13 +1,13 @@
 # Notes for agents working on this repo
 
-Read README.md first: it has the architecture, the attribution rules ("Whose change is it?"), deviations from the build plan, and the "things to verify by eye" list. This file only holds the traps that are not obvious from the code.
+Read docs/development.md first: it has the architecture, the attribution rules ("Whose change is it?"), deviations from the build plan, and the "things to verify by eye" list. docs/releasing.md covers publishing, `install.sh` and update checks. This file only holds the traps that are not obvious from the code.
 
 ## Checks before you call a change done
 
 ```sh
 npm run typecheck && npm test           # unit tests: model, fuzz, hook, installer
 node test/integration/run.mjs           # runs inside the installed VS Code, both modes (proposed and stable)
-npm run package                         # release/ with .vsix, installer, hook, README, install.sh, bundle .tar.gz
+npm run package                         # release/ with .vsix, installer, hook, README, LICENSE, install.sh, bundle .tar.gz
 ```
 
 Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit tests do not catch VS Code timing and event-order problems; most real bugs so far were found there. It takes about 2 minutes. Add an integration test for every controller bug you fix (see the "review finding" tests in `test/integration/suite.cjs`).
@@ -23,7 +23,7 @@ Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit
 - `keyForPath`, `realPath` (dangling symlinks, Windows drive-letter case), `readReviewable` and `reviewableText` (2 MB limit, NUL check, fatal UTF-8, BOM dropped) exist in both `hook/hook.js` and `src/store/store.ts`. A mismatch silently splits one file into two reviews.
 - Event kinds and file names (`<ts>-<key>-pre|post.json`, `<ts>-<id>-bash-pre|bash-post|bash-too-many.json`) and `config.json` (`{ bash: { enabled, maxFiles } }`) are written by the hook or the extension and read by the other.
 - `contentHashNormalized` (hook) must equal `normalizedHash` (store.ts): SHA-256 with every line ending as `\n`.
-- The repository `BE-Code/Better-Claude-Code-Review` is named in `install.sh`, `src/update/updateChecker.ts` (`REPO`) and both READMEs.
+- The repository `BE-Code/Better-Claude-Code-Review` is named in `install.sh`, `src/update/updateChecker.ts` (`REPO`), `package.json`, README.md and docs/.
 - The release bundle `claude-review-<version>.tar.gz`, holding a `claude-review-<version>/` folder, is made by `scripts/package.mjs`, uploaded by `.github/workflows/release.yml` and downloaded by `install.sh`.
 - The tag rule `vMAJOR.MINOR.PATCH[-pre]` is in `install.sh` and `TAG_RE` (`updateChecker.ts`); the tag goes into a shell command, so keep both strict.
 - The update result file (`--result-file`, `CLAUDE_REVIEW_UPDATE_RESULT`): `{ ok, version, argvChanged, restartNeeded, error }`, written by `install.js` (or `install.sh` on an early failure) and read by `src/update/updates.ts`.
@@ -53,9 +53,11 @@ Run the integration suite for any change in `src/controller/` or `src/ui/`. Unit
 - Scripts are bundled by esbuild with `mainFields: ['module', 'main']`, or jsonc-parser's UMD build fails at runtime ("Cannot find module './impl/format'").
 - macOS `pgrep` skips its own ancestors, so `vscodeRunning` uses `ps -axo comm=`.
 - Integration temp folders go through `fs.realpathSync` (macOS `/var` is a symlink to `/private/var`), or VS Code does not reload documents.
-- `vsce package` needs `--readme-path scripts/RELEASE_README.md`; the dev README has relative links vsce rejects.
+- README.md is also the extension's page in VS Code and ships in the release bundle, where there is no `docs/` beside it. Use full https URLs for links and images, and no SVG images (`vsce` rejects them).
 
 ## Style
 
+- README.md is the product page: short, for users, no internals. User details go in docs/guide.md, contributor notes in docs/development.md, release notes for maintainers in docs/releasing.md.
+- The product is called "Better Claude Code Review". Commands, settings, the status bar and messages use the short label "Claude Review". The extension ID (`be-code.claude-review`), `claudeReview.*`, `~/.claude-review/` and the `claude-review-X.Y.Z` file names must not change: installed copies depend on them.
 - No em dashes in prose, comments or UI strings (organization rule).
-- Keybindings must not shadow VS Code defaults. Check a dump of the default keybindings before adding one, and document it in both READMEs.
+- Keybindings must not shadow VS Code defaults. Check a dump of the default keybindings before adding one, and document it in docs/guide.md and docs/development.md (and README.md, if it is one of the main ones listed there).

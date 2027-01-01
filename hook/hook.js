@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Claude Edit Review hook.
+ * Better Claude Code Review hook.
  *
  * Claude Code runs this before (`pre`) and after (`post`) each Edit, MultiEdit
  * or Write tool call. It snapshots a file the first time Claude edits it and

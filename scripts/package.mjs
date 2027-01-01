@@ -1,5 +1,5 @@
 // Builds the .vsix and assembles release/ with everything a user needs:
-//   claude-review-<version>.vsix, install.js, uninstall.js, hook.js, README.md
+//   claude-review-<version>.vsix, install.js, uninstall.js, hook.js, README.md, LICENSE
 // plus what a GitHub release attaches (see .github/workflows/release.yml):
 //   install.sh                      downloads the bundle below and runs install.js
 //   claude-review-<version>.tar.gz  the files above in a claude-review-<version>/ folder
@@ -20,7 +20,7 @@ fs.mkdirSync(out);
 const vsix = path.join(out, `${pkg.name}-${pkg.version}.vsix`);
 execFileSync(
   process.execPath,
-  [path.join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--allow-missing-repository', '--skip-license', '--readme-path', 'scripts/RELEASE_README.md', '--out', vsix],
+  [path.join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--out', vsix],
   { cwd: root, stdio: 'inherit' },
 );
 
@@ -28,7 +28,8 @@ for (const [from, to] of [
   ['dist/scripts/install.js', 'install.js'],
   ['dist/scripts/uninstall.js', 'uninstall.js'],
   ['hook/hook.js', 'hook.js'],
-  ['scripts/RELEASE_README.md', 'README.md'],
+  ['README.md', 'README.md'],
+  ['LICENSE', 'LICENSE'],
 ]) {
   fs.copyFileSync(path.join(root, from), path.join(out, to));
 }

@@ -38,7 +38,7 @@ export interface Updates {
 
 export function registerUpdates(context: vscode.ExtensionContext): Updates {
   const pkg = context.extension.packageJSON as { version: string; displayName?: string };
-  const name = pkg.displayName ?? 'Claude Edit Review';
+  const name = pkg.displayName ?? 'Better Claude Code Review';
   const checker = new UpdateChecker({
     currentVersion: pkg.version,
     startedAt: Date.now(),

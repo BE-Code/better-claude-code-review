@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude Edit Review: install or update.
+# Better Claude Code Review: install or update.
 #
 #   curl -fsSL https://github.com/BE-Code/Better-Claude-Code-Review/releases/latest/download/install.sh | bash
 #   curl -fsSL https://github.com/BE-Code/Better-Claude-Code-Review/releases/download/v1.2.0/install.sh | bash -s -- v1.2.0
@@ -8,7 +8,7 @@
 #
 # With no version it installs the latest release. It downloads that release's
 # bundle (claude-review-X.Y.Z.tar.gz: the .vsix, install.js, uninstall.js,
-# hook.js, README.md) to a temporary folder and runs install.js from it, which
+# hook.js, README.md, LICENSE) to a temporary folder and runs install.js from it, which
 # does the actual work and is safe to run over an earlier install. The options
 # are passed on to install.js.
 #
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 REPO="BE-Code/Better-Claude-Code-Review"
-NAME="Claude Edit Review"
+NAME="Better Claude Code Review"
 
 # Everything is inside main, called on the last line: when this script is piped
 # into bash, bash has read all of it before anything runs.

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * Claude Edit Review uninstaller. Reverses install.js:
+ * Better Claude Code Review uninstaller. Reverses install.js:
  *
  *   node uninstall.js [--insiders] [--dry-run] [--yes]
  *
@@ -47,7 +47,7 @@ async function main() {
   const otherLabel = opts.insiders ? 'VS Code' : 'VS Code Insiders';
   const otherUses = lib.hasProposedApi(lib.readText(lib.paths(!opts.insiders).argvJson));
   if (otherUses) {
-    console.log(`${otherLabel} still uses Claude Edit Review, so the Claude Code hooks and ${p.reviewHome} stay. Run uninstall for ${otherLabel} too to remove them.`);
+    console.log(`${otherLabel} still uses Better Claude Code Review, so the Claude Code hooks and ${p.reviewHome} stay. Run uninstall for ${otherLabel} too to remove them.`);
     summary.push(`Kept the Claude Code hooks and ${p.reviewHome} (still used by ${otherLabel})`);
   }
 
